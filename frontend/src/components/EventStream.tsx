@@ -26,8 +26,17 @@ function EventIcon({ event }: { event: string }) {
   if (event === "assistant_call") {
     return <BranchesOutlined aria-hidden />;
   }
+  if (event === "assistant_complete") {
+    return <CheckCircleOutlined aria-hidden />;
+  }
   if (event === "tool_start") {
     return <ToolOutlined aria-hidden />;
+  }
+  if (event === "tool_end") {
+    return <CheckCircleOutlined aria-hidden />;
+  }
+  if (event === "tool_error") {
+    return <CloseCircleOutlined aria-hidden />;
   }
   if (event === "session_created") {
     return <FileSearchOutlined aria-hidden />;
@@ -66,7 +75,14 @@ export function EventStream({ events }: EventStreamProps) {
       ) : (
         <ol className="event-stream">
           {events.map((event, index) => (
-            <li className={`event-row event-row--${event.event}`} key={`${event.timestamp}-${index}`}>
+            <li
+              className={`event-row event-row--${event.event}`}
+              key={
+                event.data.run_id
+                  ? `${event.event}-${event.data.run_id}`
+                  : `${event.event}-${event.timestamp}-${index}`
+              }
+            >
               <div className="event-icon">
                 <EventIcon event={event.event} />
               </div>

@@ -12,8 +12,6 @@ from dotenv import load_dotenv
 from langchain_core.tools import tool
 from mysql.connector import Error, connect
 
-from app.api.monitor import monitor
-
 load_dotenv()
 
 
@@ -59,9 +57,6 @@ def list_sql_tables() -> str:
              没有表：没有可用的表
              出现异常：查询出现异常：异常信息
     """
-
-    # 埋点：工具一被调用，前端可以展示当前正在查询数据库表名
-    monitor.report_tool(tool_name="数据库表名查询工具：list_sql_tables", args={})
 
     # 加载数据库连接信息
     config = get_db_config()
@@ -113,12 +108,6 @@ def get_table_data(table_name) -> str:
                 1,张三,18\n
                 1,张三,18\n -> 至多查询 100 条
     """
-    # 埋点：工具二被调用，前端可以展示当前正在预览哪张表
-    monitor.report_tool(
-        tool_name="数据库表数据查询工具：get_table_data",
-        args={"table_name": table_name},
-    )
-
     # 获取数据库参数
     config = get_db_config()
 
@@ -177,11 +166,6 @@ def execute_sql_query(query) -> str:
                 1,张三,18\n
                 1,张三,18\n
     """
-    # 埋点：记录模型最终生成的 SQL，便于教学时观察是否真的落到了正确表字段上
-    monitor.report_tool(
-        tool_name="数据库表数据查询工具：execute_sql_query", args={"query": query}
-    )
-
     # 获取数据库参数
     config = get_db_config()
 

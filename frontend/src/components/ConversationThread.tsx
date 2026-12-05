@@ -147,8 +147,17 @@ function EventIcon({ event }: { event: string }) {
   if (event === "assistant_call") {
     return <BranchesOutlined aria-hidden />;
   }
+  if (event === "assistant_complete") {
+    return <CheckCircleOutlined aria-hidden />;
+  }
   if (event === "tool_start") {
     return <ToolOutlined aria-hidden />;
+  }
+  if (event === "tool_end") {
+    return <CheckCircleOutlined aria-hidden />;
+  }
+  if (event === "tool_error") {
+    return <CloseCircleOutlined aria-hidden />;
   }
   if (event === "session_created") {
     return <FileSearchOutlined aria-hidden />;
@@ -173,6 +182,13 @@ function FileIcon({ name }: { name: string }) {
     return <FileMarkdownOutlined aria-hidden />;
   }
   return <FileTextOutlined aria-hidden />;
+}
+
+function eventKey(event: MonitorMessage, index: number): string {
+  if (event.data.run_id) {
+    return `${event.event}-${event.data.run_id}`;
+  }
+  return `${event.event}-${event.timestamp}-${index}`;
 }
 
 function ThinkingTimeline({ events }: { events: MonitorMessage[] }) {
@@ -203,7 +219,7 @@ function ThinkingTimeline({ events }: { events: MonitorMessage[] }) {
       {events.map((event, index) => (
         <li
           className={`thinking-event thinking-event--${event.event}`}
-          key={`${event.timestamp}-${index}`}
+          key={eventKey(event, index)}
         >
           <span className="thinking-event-icon">
             <EventIcon event={event.event} />
@@ -217,7 +233,10 @@ function ThinkingTimeline({ events }: { events: MonitorMessage[] }) {
             </div>
             <p>{event.message}</p>
             {event.event === "assistant_call" ||
-            event.event === "tool_start" ? (
+            event.event === "assistant_complete" ||
+            event.event === "tool_start" ||
+            event.event === "tool_end" ||
+            event.event === "tool_error" ? (
               <code>{JSON.stringify(event.data)}</code>
             ) : null}
           </div>

@@ -18,12 +18,13 @@ from app.agent.prompts import main_agent_content
 from app.agent.subagents.database_query_agent import database_query_agent
 from app.agent.subagents.knowledge_base_agent import knowledge_base_agent
 from app.agent.subagents.network_search_agent import network_search_agent
-from app.api.context import (
-    reset_session_context,
-    set_session_context,
-    set_thread_context,
+from app.api.agent_events import (
+    GraphEventNormalizer,
+    RunEventPublisher,
+    extract_final_answer,
 )
-from app.api.monitor import monitor
+from app.api.context import reset_session_context, set_session_context
+from app.api.monitor import manager
 
 # 文件类工具由主智能体直接掌握，负责读取上传附件和生成最终交付文档
 from app.tools.markdown_tools import generate_markdown
@@ -44,6 +45,14 @@ main_agent = create_deep_agent(
 
 # 当前文件位于 app/agent/main_agent.py，parents[1] 即 app 目录
 project_root_path = Path(__file__).parents[1].resolve()
+
+
+async def _read_final_answer(config: dict) -> str:
+    """Read the completed main-agent text from the saved thread state."""
+    snapshot = await main_agent.aget_state(config)
+    values = snapshot.values if snapshot else {}
+    messages = values.get("messages", []) if isinstance(values, dict) else []
+    return extract_final_answer(messages)
 
 
 async def run_deep_agent(task_query, session_id):
@@ -85,12 +94,16 @@ async def run_deep_agent(task_query, session_id):
                 + "\n    请优先使用工具（read_file_content）读取并参考这些文件。"
             )
 
-    # ContextVar 让深层工具无需显式传参，也能拿到当前会话目录和 WebSocket thread_id
+    # ContextVar 让深层工具无需显式传参，也能拿到当前会话目录。
     session_dir_token = set_session_context(session_dir_str)
-    session_id_token = set_thread_context(session_id)
 
-    # 前端拿到工作目录后，可以展示本次任务生成的 Markdown/PDF 等产物
-    monitor.report_session_dir(session_dir_str)
+    normalizer = GraphEventNormalizer()
+    publisher = RunEventPublisher(manager, session_id)
+    publisher.publish(
+        "session_created",
+        f"工作目录已创建: {session_dir_str}",
+        {"path": session_dir_str},
+    )
 
     # checkpointer 依赖 thread_id 区分会话记忆；同一 session_id 会复用同一条执行上下文
     config = {"configurable": {"thread_id": session_id}}
@@ -109,48 +122,39 @@ async def run_deep_agent(task_query, session_id):
     """
 
     try:
-        # astream 会持续产出模型节点、工具节点和子智能体节点的状态片段
-        async for chunk in main_agent.astream(
+        # astream_events 同时暴露主智能体和嵌套子智能体的模型、工具生命周期。
+        async for raw_event in main_agent.astream_events(
             {"messages": [{"role": "user", "content": task_query + path_instruction}]},
             config=config,
+            version="v2",
         ):
-            # chunk 形如 {"model": {"messages": [...]}}，这里主要关心模型最新消息
-            for node_name, state in chunk.items():
-                if not state or "messages" not in state:
-                    continue
-                messages = state["messages"]
-                if messages and isinstance(messages, list):
-                    last_msg = messages[-1]
-                    if node_name == "model":
-                        if last_msg.tool_calls:
-                            # DeepAgents 调用子智能体时，本质上会产生名为 task 的工具调用
-                            for tool_call in last_msg.tool_calls:
-                                if tool_call["name"] == "task":
-                                    # 子智能体调用单独上报，前端可以展示“正在调用哪个专家助手”
-                                    monitor.report_assistant(
-                                        tool_call["args"]["subagent_type"],
-                                        {
-                                            "description": tool_call["args"][
-                                                "description"
-                                            ]
-                                        },
-                                    )
-                        elif last_msg.content:
-                            # 模型没有继续调用工具时，最新文本内容就是本轮可反馈给前端的结果
-                            print(
-                                f"主智能体执行结果，最终结果：{last_msg.content[:100]}"
-                            )
-                            monitor.report_task_result(last_msg.content)
+            normalized_event = normalizer.normalize(raw_event)
+            if normalized_event:
+                publisher.publish(
+                    normalized_event.event,
+                    normalized_event.message,
+                    normalized_event.data,
+                )
+
+        final_answer = await _read_final_answer(config)
+        if not final_answer:
+            final_answer = "任务执行完成，但模型未返回文本结果。"
+
+        print(f"主智能体执行结果，最终结果：{final_answer[:100]}")
+        publisher.publish(
+            "task_result",
+            "任务执行完成",
+            {"result": final_answer},
+        )
 
     except asyncio.CancelledError:
-        monitor.report_task_cancelled()
+        publisher.publish("task_cancelled", "任务已取消")
         raise
-    except Exception as e:
-        # 异步执行异常也走 monitor，保证前端能收到明确错误事件
-        monitor._emit("error", f"执行主智能发生异常信息：{str(e)}")
+    except Exception as e:  # noqa: BLE001 - background task must report all failures
+        publisher.publish("error", f"执行主智能体发生异常：{e!s}")
     finally:
-        # 任务结束后恢复 ContextVar，避免后续请求复用到本次会话目录或 thread_id
-        reset_session_context(session_dir_token, session_id_token)
+        # 任务结束后恢复 ContextVar，避免后续请求复用到本次会话目录。
+        reset_session_context(session_dir_token)
 
 
 if __name__ == "__main__":

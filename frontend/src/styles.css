@@ -426,12 +426,15 @@ textarea {
   background: rgba(255, 200, 87, 0.08);
 }
 
-.event-row--assistant_call .event-icon {
+.event-row--assistant_call .event-icon,
+.event-row--assistant_complete .event-icon,
+.event-row--tool_end .event-icon {
   color: var(--green);
   border-color: rgba(93, 255, 159, 0.32);
   background: rgba(93, 255, 159, 0.08);
 }
 
+.event-row--tool_error .event-icon,
 .event-row--error .event-icon {
   color: var(--red);
   border-color: rgba(255, 92, 122, 0.36);
@@ -1176,6 +1179,14 @@ textarea {
   background: rgba(255, 200, 87, 0.08);
 }
 
+.thinking-event--tool_end .thinking-event-icon,
+.thinking-event--assistant_complete .thinking-event-icon {
+  color: var(--green);
+  border-color: rgba(93, 255, 159, 0.3);
+  background: rgba(93, 255, 159, 0.08);
+}
+
+.thinking-event--tool_error .thinking-event-icon,
 .thinking-event--error .thinking-event-icon {
   color: var(--red);
   border-color: rgba(255, 92, 122, 0.34);

@@ -286,7 +286,9 @@ export function useDeepAgentSession() {
   const stats = useMemo(() => {
     const toolEvents = events.filter((event) => event.event === "tool_start").length;
     const assistantEvents = events.filter((event) => event.event === "assistant_call").length;
-    const errorEvents = events.filter((event) => event.event === "error").length;
+    const errorEvents = events.filter(
+      (event) => event.event === "error" || event.event === "tool_error"
+    ).length;
 
     return {
       toolEvents,

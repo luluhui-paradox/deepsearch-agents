@@ -11,7 +11,6 @@ import json
 from langchain_core.tools import tool
 from ragflow_sdk import RAGFlow
 
-from app.api.monitor import monitor
 from app.ragflow.rag_config import _load_ragflow_env
 
 # 模块级复用 RAGFlow 客户端，避免每次工具调用都重新初始化 SDK 对象
@@ -29,9 +28,6 @@ def get_assistant_list() -> str:
     调用 create_ask_delete 之前，应先调用本工具确认助手名称。
     :return: 有助手时返回助手名称、功能介绍、关联知识库；无助手或异常时返回中文提示
     """
-
-    # 埋点：工具被调用后，前端可以展示当前正在查询 RAGFlow 助手列表
-    monitor.report_tool(tool_name="ragflow聊天助手列表查询工具：get_assistant_list")
 
     try:
         # list_chats 查询的是 RAGFlow 的 Chat 层，不是 Dataset 层
@@ -62,12 +58,6 @@ def create_ask_delete(chat_name, question) -> str:
     :param question: 本次提问的问题
     :return: RAGFlow 返回的回答文本；异常时返回中文错误提示
     """
-    # 埋点：记录目标助手和问题，便于前端展示当前知识库检索动作
-    monitor.report_tool(
-        tool_name="ragflow提问助手工具：create_ask_delete",
-        args={"chat_name": chat_name, "question": question},
-    )
-
     try:
         # 先按名称找到 Chat 对象；真正提问时还需要在 Chat 下创建 Session
         chats = ragflow_client.list_chats(name=chat_name)

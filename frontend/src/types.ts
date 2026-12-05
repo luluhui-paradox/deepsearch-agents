@@ -3,17 +3,34 @@ export type ConnectionState = "connecting" | "connected" | "reconnecting" | "clo
 export type MonitorEventName =
   | "session_created"
   | "tool_start"
+  | "tool_end"
+  | "tool_error"
   | "assistant_call"
+  | "assistant_complete"
   | "task_result"
   | "task_cancelled"
   | "error"
   | string;
 
+export interface MonitorEventData {
+  [key: string]: unknown;
+  run_id?: string;
+  parent_run_id?: string;
+  parent_ids?: string[];
+  tool_call_id?: string;
+  agent?: string;
+  tool_name?: string;
+  assistant_name?: string;
+  duration_ms?: number;
+  output_preview?: string;
+  error?: string;
+}
+
 export interface MonitorMessage {
   type: "monitor_event";
   event: MonitorEventName;
   message: string;
-  data: Record<string, unknown>;
+  data: MonitorEventData;
   timestamp: string;
 }
 

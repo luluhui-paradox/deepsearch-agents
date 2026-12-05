@@ -30,7 +30,7 @@ Frontend code uses strict TypeScript, two-space indentation, double quotes, semi
 
 ## Testing Guidelines
 
-No automated test runner, coverage threshold, or committed tests currently exist. Do not claim tests passed when none ran. Add regression tests under `tests/` using `pytest` and `test_*.py` names; add the dependency and document any required external services. Until then, verify affected Python flows with focused examples plus `uv run python -m compileall app`, and verify UI changes with `pnpm --dir frontend build`.
+Run backend tests with `uv run pytest`. Add regression tests under `tests/` using `test_*.py` names. No coverage threshold is configured. Do not claim tests passed when none ran, and document any required external services. Verify UI changes with `pnpm --dir frontend build`; use focused examples for flows that require live model, database, or knowledge-base services.
 
 ## Commit & Pull Request Guidelines
 
