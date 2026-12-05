@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { cancelTask, listSessionFiles, startTask, uploadSessionFiles } from "../lib/api";
 import { WS_BASE_URL } from "../lib/config";
+import { areOutputFilesEqual } from "../lib/outputFiles";
 import { createThreadId, getStoredThreadId, storeThreadId } from "../lib/thread";
 import type {
   ConnectionState,
@@ -70,7 +71,10 @@ export function useDeepAgentSession() {
     if (response.error) {
       throw new Error(response.error);
     }
-    setFiles(response.files || []);
+    setFiles((previous) => {
+      const next = response.files || [];
+      return areOutputFilesEqual(previous, next) ? previous : next;
+    });
   }, [sessionPath]);
 
   useEffect(() => {
@@ -179,15 +183,19 @@ export function useDeepAgentSession() {
       return;
     }
 
-    refreshFiles().catch((error: unknown) => {
+    const handleRefreshError = (error: unknown) => {
       setLastError(error instanceof Error ? error.message : "文件列表刷新失败");
-    });
+    };
+
+    refreshFiles().catch(handleRefreshError);
+
+    if (!isRunning) {
+      return;
+    }
 
     const timer = window.setInterval(() => {
-      refreshFiles().catch((error: unknown) => {
-        setLastError(error instanceof Error ? error.message : "文件列表刷新失败");
-      });
-    }, isRunning ? 2500 : 6000);
+      refreshFiles().catch(handleRefreshError);
+    }, 2500);
 
     return () => window.clearInterval(timer);
   }, [isRunning, refreshFiles, sessionPath]);

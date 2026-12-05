@@ -45,7 +45,9 @@ export default function App() {
   const [stagedItems, setStagedItems] = useState<UploadedItem[]>([]);
   const [turns, setTurns] = useState<ChatTurn[]>([]);
   const streamRef = useRef<HTMLElement | null>(null);
+  const stickToBottomRef = useRef(true);
   const session = useDeepAgentSession();
+  const latestEvent = session.events.at(-1);
 
   useEffect(() => {
     setTurns((previous) => {
@@ -67,18 +69,35 @@ export default function App() {
   }, [session.events, session.files, session.isRunning, session.result]);
 
   useEffect(() => {
+    if (!stickToBottomRef.current) {
+      return;
+    }
+
     const streamNode = streamRef.current;
     if (!streamNode) {
       return;
     }
 
-    window.requestAnimationFrame(() => {
+    const frame = window.requestAnimationFrame(() => {
       streamNode.scrollTo({
         top: streamNode.scrollHeight,
         behavior: "smooth"
       });
     });
-  }, [turns]);
+
+    return () => window.cancelAnimationFrame(frame);
+  }, [turns.length, session.events.length, latestEvent?.timestamp, session.result]);
+
+  function handleStreamScroll() {
+    const streamNode = streamRef.current;
+    if (!streamNode) {
+      return;
+    }
+
+    const distanceToBottom =
+      streamNode.scrollHeight - streamNode.scrollTop - streamNode.clientHeight;
+    stickToBottomRef.current = distanceToBottom < 120;
+  }
 
   async function handleSubmit() {
     const cleanQuery = query.trim();
@@ -88,6 +107,7 @@ export default function App() {
     }
 
     const nextTurn = createTurn(cleanQuery);
+    stickToBottomRef.current = true;
     setTurns((previous) => [...previous, nextTurn]);
     setQuery("");
 
@@ -131,6 +151,7 @@ export default function App() {
 
   function handleNewSession() {
     session.resetSession();
+    stickToBottomRef.current = true;
     setTurns([]);
     setQuery("");
     setStagedItems([]);
@@ -227,7 +248,11 @@ export default function App() {
           />
         ) : null}
 
-        <section className="chat-stream-panel" ref={streamRef}>
+        <section
+          className="chat-stream-panel"
+          onScroll={handleStreamScroll}
+          ref={streamRef}
+        >
           <ConversationThread
             onUseExample={setQuery}
             turns={turns}
