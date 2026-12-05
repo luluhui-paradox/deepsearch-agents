@@ -1,11 +1,11 @@
 # --- [核心依赖] Deep Agents 框架 ---
-deepagents==0.5.7           # 核心工厂方法 create_deep_agent
+deepagents==0.7.44          # 核心工厂方法 create_deep_agent
 
 # --- LangChain 生态 (基础支撑) ---
-langchain==1.2.17           # LangChain 核心库
+langchain==1.5.2            # LangChain 核心库
 langchain-core>=0.2.0       # 基础组件 (Prompt, Message, Tool)
 langchain-community>=0.2.0  # 社区工具集成
-langgraph==1.1.10           # 智能体工作流编排
+langgraph==1.2.25           # 智能体工作流编排
 
 # --- 大模型服务 (LLM Services) ---
 langchain-openai==1.2.1     # OpenAI 接口适配
