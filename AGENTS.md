@@ -43,3 +43,4 @@ Pull requests should explain the change, identify backend/frontend/config impact
 Never commit `.env`, API keys, uploaded files, or generated reports. Add new configuration placeholders to `.env.example`; the frontend may use `frontend/.env.local` for `VITE_API_BASE_URL` and `VITE_WS_BASE_URL`.
 
 
+
