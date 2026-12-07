@@ -57,7 +57,7 @@
 
 - 判断需要公开资料、内部数据、私有知识库还是本次上传文件；
 - 去互联网搜索最新新闻、政策、产品或行业资料；
-- 到 MySQL 查询企业结构化业务数据；
+- 到 PostgreSQL/pgvector 查询企业结构化业务数据；
 - 到 RAGFlow 查询内部非结构化文档；
 - 读取用户上传的 PDF、Word、Excel、Markdown 或文本文件；
 - 汇总多来源信息，判断资料是否足够；
@@ -87,7 +87,8 @@
   - 网络搜索助手、数据库查询助手、RAGFlow 助手分别处理不同信息来源。
 - **多来源检索，而不是模型裸答**
   - `Tavily` 负责互联网公开资料检索。
-  - `MySQL` 负责查询结构化业务数据。
+  - `PostgreSQL + pgvector` 负责查询结构化业务数据，并为后续向量检索提供能力。
+  - `Redis` 负责缓存高频数据和会话辅助数据。
   - `RAGFlow` 负责查询内部非结构化文档。
   - 上传附件由主智能体通过文件工具读取。
 - **从检索到交付的完整可运行链路**
@@ -106,7 +107,7 @@
 这套课程十分适合这些场景：
 
 - 想系统学习 `DeepAgents`，但不想只停留在几个玩具示例。
-- 想把 `Tavily`、`MySQL`、`RAGFlow` 和大模型放到同一个研究助手场景里理解。
+- 想把 `Tavily`、`PostgreSQL/pgvector`、`Redis`、`RAGFlow` 和大模型放到同一个研究助手场景里理解。
 - 想做一个比简单模型调用更接近真实开发的 AI Agent 项目。
 - 想把项目写进简历，并且能说清楚智能体层、工具层、服务层、文件层和前端层分别做了什么。
 
@@ -122,7 +123,7 @@
 
 | 主线             | 做什么                                                       | 涉及模块                                                                  |
 | ---------------- | ------------------------------------------------------------ | ------------------------------------------------------------------------- |
-| 多智能体深度研搜 | 基于用户任务完成规划、分派、检索、读取附件、汇总和生成交付物 | `DeepAgents` / `LangChain` / `LangGraph` / `Tavily` / `MySQL` / `RAGFlow` |
+| 多智能体深度研搜 | 基于用户任务完成规划、分派、检索、读取附件、汇总和生成交付物 | `DeepAgents` / `LangChain` / `LangGraph` / `Tavily` / `PostgreSQL` / `Redis` / `RAGFlow` |
 | 前后端实时闭环   | 启动后台任务、上传文件、推送执行过程、展示结果和下载生成文件 | `FastAPI` / `WebSocket` / `React` / `Vite`                                |
 
 ### 智能体与工具
@@ -145,7 +146,8 @@
 | 模型与工具抽象 | `LangChain` / `langchain-core`                   | 封装 OpenAI 兼容模型、工具声明和 Agent 调用结构                               |
 | 大模型接入     | OpenAI 兼容接口                                  | 通过 `.env` 中的 `OPENAI_BASE_URL`、`OPENAI_API_KEY`、`LLM_QWEN_MAX` 接入模型 |
 | 网络搜索       | `Tavily`                                         | 为网络搜索助手提供公开资料检索                                                |
-| 结构化数据     | `MySQL` / `mysql-connector-python`               | 为数据库助手提供药品、库存、销售等教学业务数据                                |
+| 结构化数据     | `PostgreSQL` / `pgvector`                        | 提供业务数据存储和后续向量检索能力                                            |
+| 缓存           | `Redis`                                          | 缓存高频数据和会话辅助数据                                                    |
 | 私有知识库     | `RAGFlow` / `ragflow-sdk`                        | 为知识库助手提供内部文档问答能力                                              |
 | 文件处理       | `pypdf` / `python-docx` / `pandas` / `ReportLab` | 读取上传附件，生成 Markdown，转换 PDF                                         |
 | 后端接口       | `FastAPI` / `Uvicorn`                            | 提供任务、取消、上传、文件列表、下载和 WebSocket 接口                         |
@@ -164,19 +166,25 @@ deepsearch-agents/
 │   │   ├── main_agent.py           # 主智能体组装与 run_deep_agent 执行入口
 │   │   └── prompts.py              # 读取 app/prompt/prompts.yml
 │   ├── api/
+│   │   ├── dependencies.py         # 从 app.state 获取数据库和 Redis 管理器
 │   │   ├── context.py              # ContextVar 保存 thread_id 和 session_dir
 │   │   ├── monitor.py              # 工具调用、助手调用、结果和异常事件推送
 │   │   └── server.py               # FastAPI 任务、上传、文件、下载、WebSocket 接口
+│   ├── dao/
+│   │   └── model/                  # 后续业务表和向量表模型
+│   ├── infrastructure/
+│   │   ├── postgres/               # PostgreSQL 连接池和 Session 生命周期
+│   │   └── redis/                  # Redis 分 DB 客户端和连接池
 │   ├── prompt/
 │   │   └── prompts.yml             # 主智能体和子智能体提示词配置
 │   ├── ragflow/                    # RAGFlow 配置和基础调用示例
-│   ├── tools/                      # Tavily、MySQL、RAGFlow、文件读取、Markdown、PDF 工具
+│   ├── tools/                      # Tavily、PostgreSQL、RAGFlow、文件读取、Markdown、PDF 工具
 │   ├── utils/                      # 路径解析、Markdown/PDF 底层转换等普通 Python 工具
 │   ├── output/                     # 运行时生成：每个会话的 Markdown、PDF 等产物
 │   └── updated/                    # 运行时生成：用户上传文件的会话暂存目录
 ├── docker/
-│   ├── docker-compose.yaml         # 本地 MySQL 教学环境
-│   └── mysql/mysql.sql             # 药品、库存、销售记录模拟数据
+│   ├── docker-compose.yaml         # 本地 PostgreSQL/pgvector + Redis 环境
+│   └── postgres/01-init.sql        # 初始化 pgvector 扩展和业务/向量 schema
 ├── docs/knowledge_base/            # RAGFlow 知识库示例 PDF
 ├── examples/                       # DeepAgents 章节示例脚本
 ├── frontend/                       # React + Vite 前端项目
@@ -235,20 +243,36 @@ TAVILY_API_KEY=你的_TAVILY_API_KEY
 RAGFLOW_API_URL=http://your-ragflow-host
 RAGFLOW_API_KEY=ragflow-your-api-key
 
-# MySQL 配置
-MYSQL_USER=root
-MYSQL_PASSWORD=root
-MYSQL_DATABASE=deepsearch_db
-MYSQL_HOST=localhost
-MYSQL_PORT=3307
-MYSQL_CHARSET=utf8mb4
-MYSQL_COLLATION=utf8mb4_unicode_ci
-MYSQL_SQL_MODE=TRADITIONAL
+# PostgreSQL + pgvector 配置
+POSTGRES_USER=postgres
+POSTGRES_PASSWORD=postgres
+POSTGRES_DB=deepsearch_db
+POSTGRES_HOST=localhost
+POSTGRES_PORT=5433
+POSTGRES_POOL_SIZE=5
+POSTGRES_MAX_OVERFLOW=10
+POSTGRES_POOL_TIMEOUT=30
+POSTGRES_POOL_RECYCLE=1800
+POSTGRES_CONNECT_TIMEOUT=5
+POSTGRES_COMMAND_TIMEOUT=30
+POSTGRES_STATEMENT_TIMEOUT_MS=30000
+POSTGRES_ECHO=false
+
+# Redis 缓存配置
+REDIS_HOST=localhost
+REDIS_PORT=6380
+REDIS_PASSWORD=deepsearch_redis
+REDIS_DEFAULT_DB=0
+REDIS_CONNECT_TIMEOUT=3
+REDIS_SOCKET_TIMEOUT=3
+REDIS_POOL_MAX_CONNECTIONS_PER_DB=5
+REDIS_HEALTH_CHECK_INTERVAL=30
+REDIS_MAXMEMORY=256mb
 ```
 
-### 5. 启动 MySQL 教学库
+### 5. 启动 PostgreSQL 和 Redis
 
-本仓库的 `docker/mysql/mysql.sql` 会在 MySQL 容器首次创建数据目录时自动导入药品、库存和销售记录模拟数据。
+`docker/postgres/01-init.sql` 会在 PostgreSQL 首次创建数据目录时自动启用 `vector` 扩展，并创建 `business` 和 `vector_store` schema。Redis 默认开启 AOF 持久化，并使用 `allkeys-lru` 作为缓存淘汰策略。
 
 ```bash
 docker compose -f docker/docker-compose.yaml up -d

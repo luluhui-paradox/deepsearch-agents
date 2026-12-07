@@ -17,7 +17,10 @@ uvicorn[standard]>=0.20.0   # 服务器引擎 (含 WebSocket)
 python-multipart>=0.0.6     # 文件上传支持
 
 # --- 数据库与存储 (Database) ---
-mysql-connector-python>=8.0.0  # MySQL 官方驱动，用于 mysql_tools
+sqlalchemy[asyncio]>=2.0.49  # 异步 ORM 和连接池
+asyncpg>=0.30.0              # PostgreSQL 异步驱动
+pgvector>=0.4.0              # PostgreSQL 向量类型支持
+redis>=5.2.0                 # Redis 异步客户端
 
 # --- 文件处理 (File Processing - upload_file_read_tool) ---
 python-docx>=1.0.0          # Word (.docx) 读取
@@ -36,5 +39,6 @@ requests>=2.31.0            # HTTP 请求库
 # --- 基础工具 (Utilities) ---
 PyYAML>=6.0                 # YAML 配置文件解析，用于 prompts.py
 pydantic>=2.0.0             # 数据校验
+pydantic-settings>=2.14.1   # 环境变量配置
 python-dotenv==1.2.2        # 环境变量管理
 typing-extensions>=4.5.0    # 类型兼容性支持

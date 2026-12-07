@@ -1,44 +1,79 @@
-# DeepSearch Agents 本地 MySQL 教学环境
+# DeepSearch Agents 本地 PostgreSQL/pgvector + Redis 环境
 #
-# 运行位置：在 docker 目录执行 docker compose up -d。
-# 首次启动时，mysql/mysql.sql 会被官方镜像自动导入到 deepsearch_db。
-# 如果数据卷已存在，MySQL 不会重复执行初始化脚本，需要重建 volume 才会重新导入。
+# 运行位置：在项目根目录执行 docker compose -f docker/docker-compose.yaml up -d。
+# PostgreSQL 首次初始化时会自动启用 vector 扩展。
+# Redis 作为缓存服务，默认开启 AOF 和 LRU 淘汰策略。
 
 name: deepsearch-agents
 
 services:
-  mysql:
-    image: mysql:8.4
-    container_name: deepsearch-mysql
+  #业务数据库和向量数据库
+  postgres:
+    image: pgvector/pgvector:0.8.0-pg17
+    container_name: deepsearch-postgres
     restart: unless-stopped
     environment:
-      MYSQL_ROOT_PASSWORD: ${MYSQL_PASSWORD:-root}
-      MYSQL_ROOT_HOST: "%"
-      MYSQL_DATABASE: ${MYSQL_DATABASE:-deepsearch_db}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-deepsearch_db}
       TZ: Asia/Shanghai
-    # 与 Python 连接配置保持一致，避免中文字段或日期时间在导入、查询时出现偏差
+      PGTZ: Asia/Shanghai
+    # 统一数据库和日志时区，避免业务日期与容器日志出现时区偏差
     command:
-      - --character-set-server=utf8mb4
-      - --collation-server=utf8mb4_unicode_ci
-      - --default-time-zone=+08:00
-      - --sql-mode=TRADITIONAL
+      - postgres
+      - -c
+      - timezone=Asia/Shanghai
+      - -c
+      - log_timezone=Asia/Shanghai
     ports:
-      # .env.example 默认使用 3307，避免和本机已有 MySQL 的 3306 端口冲突
-      - "${MYSQL_PORT:-3306}:3306"
+      # 宿主端口默认使用 5433，避免和本机已有 PostgreSQL 的 5432 端口冲突
+      - "127.0.0.1:${POSTGRES_PORT:-5433}:5432"
     volumes:
-      - deepsearch_mysql_data:/var/lib/mysql
-      # 只读挂载初始化 SQL，容器首次创建数据目录时会自动执行
-      - ./mysql/mysql.sql:/docker-entrypoint-initdb.d/01-init-pharma.sql:ro
+      - deepsearch_pgvector_data:/var/lib/postgresql/data
+      # 仅在数据目录首次初始化时执行，用于启用 pgvector 扩展
+      - ./postgres/01-init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
     healthcheck:
-      test:
-        [
-          "CMD-SHELL",
-          "mysqladmin ping -h 127.0.0.1 -uroot -p$${MYSQL_ROOT_PASSWORD} --silent",
-        ]
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 10s
       timeout: 5s
       retries: 10
       start_period: 30s
 
+  redis:
+    image: redis:7.4.2-alpine
+    container_name: deepsearch-redis
+    restart: unless-stopped
+    environment:
+      TZ: Asia/Shanghai
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-deepsearch_redis}
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --appendfsync
+      - everysec
+      - --requirepass
+      - ${REDIS_PASSWORD:-deepsearch_redis}
+      - --maxmemory
+      - ${REDIS_MAXMEMORY:-256mb}
+      - --maxmemory-policy
+      - allkeys-lru
+    ports:
+      # 宿主端口默认使用 6380，避免和本机已有 Redis 的 6379 端口冲突
+      - "127.0.0.1:${REDIS_PORT:-6380}:6379"
+    volumes:
+      - deepsearch_redis_data:/data
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "redis-cli -a \"$${REDIS_PASSWORD}\" ping | grep -q PONG",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
 volumes:
-  deepsearch_mysql_data:
+  deepsearch_pgvector_data:
+  deepsearch_redis_data:

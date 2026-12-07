@@ -29,6 +29,11 @@ from pydantic import BaseModel
 
 from app.agent.main_agent import run_deep_agent
 from app.api.monitor import manager
+from app.infrastructure.postgres.manager import PostgresManager
+from app.infrastructure.postgres.settings import PostgresSettings
+from app.infrastructure.redis.manager import RedisManager
+from app.infrastructure.redis.settings import RedisSettings
+
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
@@ -41,7 +46,31 @@ async def lifespan(_app: FastAPI):
     loop = asyncio.get_running_loop()
     manager.set_loop(loop)
     print(f"[Server] WebSocket Manager bound to loop: {id(loop)}")
-    yield
+
+    postgres = PostgresManager(PostgresSettings())
+    redis = RedisManager(RedisSettings())
+
+    try:
+        await postgres.connect()
+        await redis.connect()
+    except BaseException:
+        await redis.close()
+        await postgres.close()
+        raise
+
+    _app.state.postgres = postgres
+    _app.state.redis = redis
+    print(
+        "[Server] PostgreSQL and Redis connected: "
+        f"{postgres.settings.host}:{postgres.settings.port}/"
+        f"{postgres.settings.db}"
+    )
+
+    try:
+        yield
+    finally:
+        await redis.close()
+        await postgres.close()
 
 
 # 当前文件位于 app/api/server.py，运行时目录统一收敛到 app 目录
