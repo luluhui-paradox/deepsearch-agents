@@ -6,7 +6,12 @@ import pytest
 from pydantic import ValidationError
 from sqlalchemy import text
 
-from app.api.dependencies import get_postgres_manager, get_redis_manager
+from app.api.dependencies import (
+    get_agent_registry,
+    get_checkpointer,
+    get_postgres_manager,
+    get_redis_manager,
+)
 from app.infrastructure.postgres.manager import PostgresManager, session_scope
 from app.infrastructure.postgres.settings import PostgresSettings
 from app.infrastructure.redis.errors import RedisConfigError
@@ -112,12 +117,23 @@ def test_redis_manager_reuses_one_client_per_db() -> None:
 def test_dependencies_read_managers_from_app_state() -> None:
     postgres = object()
     redis = object()
+    checkpointer = object()
+    agent_registry = {"research": object()}
     request = SimpleNamespace(
-        app=SimpleNamespace(state=SimpleNamespace(postgres=postgres, redis=redis))
+        app=SimpleNamespace(
+            state=SimpleNamespace(
+                postgres=postgres,
+                redis=redis,
+                checkpointer=checkpointer,
+                agent_registry=agent_registry,
+            )
+        )
     )
 
     assert get_postgres_manager(request) is postgres
     assert get_redis_manager(request) is redis
+    assert get_checkpointer(request) is checkpointer
+    assert get_agent_registry(request) is agent_registry
 
 
 @pytest.mark.integration

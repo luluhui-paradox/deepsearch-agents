@@ -21,13 +21,21 @@ class FakeManager:
         self.events.append((thread_id, event_type, message, data or {}))
 
 
-def test_run_deep_agent_publishes_graph_events_and_one_final_result(
-    monkeypatch,
-    tmp_path,
-) -> None:
-    fake_manager = FakeManager()
+class FakeSessionGraph:
+    def __init__(self, final_answer: str, *, cancelled: bool = False) -> None:
+        self.final_answer = final_answer
+        self.cancelled = cancelled
+        self.inputs: list[dict] = []
+        self.configs: list[dict] = []
 
-    async def fake_astream_events(*args, **kwargs):
+    async def astream_events(self, input_state, config, version):
+        self.inputs.append(input_state)
+        self.configs.append(config)
+        assert version == "v2"
+
+        if self.cancelled:
+            raise asyncio.CancelledError
+
         yield {
             "event": "on_tool_start",
             "name": "task",
@@ -50,26 +58,37 @@ def test_run_deep_agent_publishes_graph_events_and_one_final_result(
             "data": {"output": "趋势查询结果"},
         }
 
-    async def fake_aget_state(config):
+    async def aget_state(self, config):
+        assert config == self.configs[-1]
         return SimpleNamespace(
             values={
+                "agent_id": self.inputs[-1]["agent_id"],
                 "messages": [
                     HumanMessage(content="查询行业趋势"),
-                    AIMessage(content="最终趋势报告"),
-                ]
+                    AIMessage(content=self.final_answer),
+                ],
             }
         )
 
+
+def test_run_deep_agent_publishes_graph_events_and_one_final_result(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    fake_manager = FakeManager()
+    fake_graph = FakeSessionGraph("最终趋势报告")
+
     monkeypatch.setattr(main_agent_module, "manager", fake_manager)
     monkeypatch.setattr(main_agent_module, "project_root_path", tmp_path)
-    monkeypatch.setattr(
-        main_agent_module.main_agent,
-        "astream_events",
-        fake_astream_events,
-    )
-    monkeypatch.setattr(main_agent_module.main_agent, "aget_state", fake_aget_state)
 
-    asyncio.run(main_agent_module.run_deep_agent("查询行业趋势", "test-thread"))
+    asyncio.run(
+        main_agent_module.run_deep_agent(
+            "查询行业趋势",
+            "test-thread",
+            "research",
+            fake_graph,
+        )
+    )
 
     event_types = [item[1] for item in fake_manager.events]
     assert event_types == [
@@ -81,26 +100,28 @@ def test_run_deep_agent_publishes_graph_events_and_one_final_result(
     assert all(item[0] == "test-thread" for item in fake_manager.events)
     assert fake_manager.events[-1][3]["result"] == "最终趋势报告"
     assert (tmp_path / "output" / "session_test-thread").is_dir()
+    assert fake_graph.inputs[0]["agent_id"] == "research"
+    assert fake_graph.inputs[0]["messages"][0]["role"] == "user"
+    assert "查询行业趋势" in fake_graph.inputs[0]["messages"][0]["content"]
+    assert fake_graph.configs == [{"configurable": {"thread_id": "test-thread"}}]
 
 
 def test_run_deep_agent_publishes_cancellation(monkeypatch, tmp_path) -> None:
     fake_manager = FakeManager()
-
-    async def cancelled_stream(*args, **kwargs):
-        if False:
-            yield None
-        raise asyncio.CancelledError
+    fake_graph = FakeSessionGraph("", cancelled=True)
 
     monkeypatch.setattr(main_agent_module, "manager", fake_manager)
     monkeypatch.setattr(main_agent_module, "project_root_path", tmp_path)
-    monkeypatch.setattr(
-        main_agent_module.main_agent,
-        "astream_events",
-        cancelled_stream,
-    )
 
     with pytest.raises(asyncio.CancelledError):
-        asyncio.run(main_agent_module.run_deep_agent("取消任务", "cancel-thread"))
+        asyncio.run(
+            main_agent_module.run_deep_agent(
+                "取消任务",
+                "cancel-thread",
+                "research",
+                fake_graph,
+            )
+        )
 
     assert [item[1] for item in fake_manager.events] == [
         "session_created",

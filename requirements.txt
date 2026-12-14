@@ -6,6 +6,7 @@ langchain==1.5.2            # LangChain 核心库
 langchain-core>=0.2.0       # 基础组件 (Prompt, Message, Tool)
 langchain-community>=0.2.0  # 社区工具集成
 langgraph==1.2.25           # 智能体工作流编排
+langgraph-checkpoint-postgres>=2.0.0  # PostgreSQL checkpoint 持久化
 
 # --- 大模型服务 (LLM Services) ---
 langchain-openai==1.2.1     # OpenAI 接口适配
@@ -20,6 +21,7 @@ python-multipart>=0.0.6     # 文件上传支持
 sqlalchemy[asyncio]>=2.0.49  # 异步 ORM 和连接池
 asyncpg>=0.30.0              # PostgreSQL 异步驱动
 pgvector>=0.4.0              # PostgreSQL 向量类型支持
+psycopg[binary,pool]>=3.2.0  # LangGraph checkpointer 驱动与连接池
 redis>=5.2.0                 # Redis 异步客户端
 
 # --- 文件处理 (File Processing - upload_file_read_tool) ---

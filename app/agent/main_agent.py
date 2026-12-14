@@ -1,23 +1,26 @@
 """
-主智能体组装与异步执行模块
+主智能体组装、会话根图与异步执行模块
 
-负责把模型、主提示词、文件类工具和三个专家子智能体组装成 DeepAgent，
-并提供 run_deep_agent 作为后续 API 层调用的统一入口。运行时还会为每个
-session_id 创建独立工作目录，并把工具调用、子智能体调用和最终结果推送给前端。
+负责把模型、主提示词、文件类工具和三个专家子智能体封装为 Agent 子图工厂，
+并按前端传入的 agent_id 组装会话根图。checkpoint 状态由应用级共享的
+PostgreSQL checkpointer 按 thread_id 持久化，模块中不再保存固定 Agent 实例。
 """
+
+from __future__ import annotations
 
 import asyncio
 import shutil
+from collections.abc import Callable, Mapping
 from pathlib import Path
+from typing import Annotated, Any, TypedDict
 
 from deepagents import create_deep_agent
-from langgraph.checkpoint.memory import InMemorySaver
+from langchain_core.messages import AnyMessage
+from langgraph.checkpoint.base import BaseCheckpointSaver
+from langgraph.graph import END, START, StateGraph
+from langgraph.graph.message import add_messages
+from langgraph.graph.state import CompiledStateGraph
 
-from app.agent.llm import model
-from app.agent.prompts import main_agent_content
-from app.agent.subagents.database_query_agent import database_query_agent
-from app.agent.subagents.knowledge_base_agent import knowledge_base_agent
-from app.agent.subagents.network_search_agent import network_search_agent
 from app.api.agent_events import (
     GraphEventNormalizer,
     RunEventPublisher,
@@ -26,45 +29,120 @@ from app.api.agent_events import (
 from app.api.context import reset_session_context, set_session_context
 from app.api.monitor import manager
 
-# 文件类工具由主智能体直接掌握，负责读取上传附件和生成最终交付文档
-from app.tools.markdown_tools import generate_markdown
-from app.tools.pdf_tools import convert_md_to_pdf
-from app.tools.upload_file_read_tool import read_file_content
+DEFAULT_AGENT_ID = "research"
+AgentFactory = Callable[[BaseCheckpointSaver], CompiledStateGraph]
 
-# 主智能体是调度中心：
-# 1. tools 只放最终交付相关的文件工具
-# 2. subagents 放网络、数据库、RAGFlow 三类信息获取助手
-# 3. checkpointer 通过 thread_id 保存同一会话中的执行上下文
-main_agent = create_deep_agent(
-    model=model,
-    system_prompt=main_agent_content["system_prompt"],
-    tools=[generate_markdown, convert_md_to_pdf, read_file_content],
-    checkpointer=InMemorySaver(),
-    subagents=[database_query_agent, network_search_agent, knowledge_base_agent],
-)
+
+class SessionState(TypedDict):
+    """Minimal shared state accepted by every selectable top-level Agent."""
+
+    agent_id: str
+    messages: Annotated[list[AnyMessage], add_messages]
+
+
+def _load_research_components() -> dict[str, Any]:
+    """Import model, prompts, tools, and subagents only when a task starts."""
+    from app.agent.llm import model
+    from app.agent.prompts import main_agent_content
+    from app.agent.subagents.database_query_agent import database_query_agent
+    from app.agent.subagents.knowledge_base_agent import knowledge_base_agent
+    from app.agent.subagents.network_search_agent import network_search_agent
+    from app.tools.markdown_tools import generate_markdown
+    from app.tools.pdf_tools import convert_md_to_pdf
+    from app.tools.upload_file_read_tool import read_file_content
+
+    return {
+        "model": model,
+        "system_prompt": main_agent_content["system_prompt"],
+        "tools": [generate_markdown, convert_md_to_pdf, read_file_content],
+        "subagents": [
+            database_query_agent,
+            network_search_agent,
+            knowledge_base_agent,
+        ],
+    }
+
+
+def create_research_agent(
+    checkpointer: BaseCheckpointSaver,
+) -> CompiledStateGraph:
+    """Create the existing main DeepAgent as a selectable session subgraph."""
+    return create_deep_agent(
+        checkpointer=checkpointer,
+        **_load_research_components(),
+    )
+
+
+AGENT_REGISTRY: dict[str, AgentFactory] = {
+    DEFAULT_AGENT_ID: create_research_agent,
+}
+
+
+def create_session_graph(
+    agent_registry: Mapping[str, AgentFactory],
+    checkpointer: BaseCheckpointSaver,
+) -> CompiledStateGraph:
+    """Build a session root graph that routes to one Agent subgraph."""
+    if not agent_registry:
+        raise ValueError("Agent 注册表不能为空")
+
+    agent_nodes = {agent_id: f"agent_{agent_id}" for agent_id in agent_registry}
+    root = StateGraph(SessionState)
+
+    for agent_id, factory in agent_registry.items():
+        root.add_node(agent_nodes[agent_id], factory(checkpointer))
+
+    async def route_session(state: SessionState) -> str:
+        agent_id = state.get("agent_id")
+        node_name = agent_nodes.get(agent_id or "")
+        if node_name is None:
+            raise ValueError(f"不支持的 Agent: {agent_id!r}")
+        return node_name
+
+    root.add_conditional_edges(
+        START,
+        route_session,
+        {node_name: node_name for node_name in agent_nodes.values()},
+    )
+    for node_name in agent_nodes.values():
+        root.add_edge(node_name, END)
+
+    return root.compile(checkpointer=checkpointer)
+
 
 # 当前文件位于 app/agent/main_agent.py，parents[1] 即 app 目录
 project_root_path = Path(__file__).parents[1].resolve()
 
 
-async def _read_final_answer(config: dict) -> str:
+async def _read_final_answer(
+    config: dict,
+    compiled_session_graph: CompiledStateGraph,
+) -> str:
     """Read the completed main-agent text from the saved thread state."""
-    snapshot = await main_agent.aget_state(config)
+    snapshot = await compiled_session_graph.aget_state(config)
     values = snapshot.values if snapshot else {}
     messages = values.get("messages", []) if isinstance(values, dict) else []
     return extract_final_answer(messages)
 
 
-async def run_deep_agent(task_query, session_id):
+async def run_deep_agent(
+    task_query: str,
+    session_id: str,
+    agent_id: str,
+    compiled_session_graph: CompiledStateGraph,
+) -> None:
     """
-    异步流式执行主智能体
+    异步流式执行会话根图
 
-    API 层会为每次任务传入用户问题和 session_id。本函数负责准备会话目录、
-    复制上传文件、写入 ContextVar，并在流式执行过程中把关键事件上报给前端。
+    API 层会为每次任务传入用户问题、会话 ID、选择的主 Agent 和编译后的会话根图。
+    本函数负责准备会话目录、复制上传文件、写入 ContextVar，并在流式执行过程中
+    把关键事件上报给前端。
     :param task_query: 前端提交的原始任务问题
-    :param session_id: 当前任务 ID，同时用于 thread_id、输出目录和 WebSocket 定向推送
+    :param session_id: 当前任务 ID，同时用于 thread_id、输出目录和 WebSocket 推送
+    :param agent_id: 前端选择的顶层 Agent 标识
+    :param compiled_session_graph: 已绑定共享 checkpointer 的会话根图
     """
-    print(f"[MainAgent] 开始执行会话，session_id={session_id}")
+    print(f"[MainAgent] 开始执行会话，session_id={session_id}, agent_id={agent_id}")
 
     # 每个会话独立使用 output/session_{session_id}，避免不同用户的产物互相覆盖
     session_dir = project_root_path / "output" / f"session_{session_id}"
@@ -123,8 +201,13 @@ async def run_deep_agent(task_query, session_id):
 
     try:
         # astream_events 同时暴露主智能体和嵌套子智能体的模型、工具生命周期。
-        async for raw_event in main_agent.astream_events(
-            {"messages": [{"role": "user", "content": task_query + path_instruction}]},
+        async for raw_event in compiled_session_graph.astream_events(
+            {
+                "agent_id": agent_id,
+                "messages": [
+                    {"role": "user", "content": task_query + path_instruction}
+                ],
+            },
             config=config,
             version="v2",
         ):
@@ -136,7 +219,7 @@ async def run_deep_agent(task_query, session_id):
                     normalized_event.data,
                 )
 
-        final_answer = await _read_final_answer(config)
+        final_answer = await _read_final_answer(config, compiled_session_graph)
         if not final_answer:
             final_answer = "任务执行完成，但模型未返回文本结果。"
 
@@ -155,11 +238,3 @@ async def run_deep_agent(task_query, session_id):
     finally:
         # 任务结束后恢复 ContextVar，避免后续请求复用到本次会话目录。
         reset_session_context(session_dir_token)
-
-
-if __name__ == "__main__":
-    import asyncio
-
-    asyncio.run(
-        run_deep_agent("从网络查询机器人信息，并生成Markdown文件", "test_session_001")
-    )

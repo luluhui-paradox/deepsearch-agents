@@ -3,6 +3,7 @@
 本目录负责应用与外部基础设施之间的连接和生命周期管理，目前包含：
 
 - PostgreSQL/pgvector
+- LangGraph PostgreSQL checkpointer
 - Redis
 
 连接层只解决“如何可靠地创建、复用、检查和释放连接”，不包含业务 Repository、
@@ -18,6 +19,7 @@ app/infrastructure/
 ├── README.md
 ├── postgres/
 │   ├── __init__.py
+│   ├── checkpointer.py # LangGraph psycopg 连接池与 saver 生命周期
 │   ├── errors.py       # PostgreSQL 连接异常
 │   ├── health.py       # PostgreSQL 健康检查
 │   ├── manager.py      # Engine、Session 工厂和生命周期
@@ -37,8 +39,11 @@ app/infrastructure/
 ```text
 FastAPI lifespan
   -> PostgresManager.connect()
+  -> PostgresCheckpointerManager.connect()
   -> RedisManager.connect()
   -> app.state.postgres
+  -> app.state.checkpointer
+  -> app.state.agent_registry
   -> app.state.redis
   -> FastAPI dependencies / Agent runtime
   -> 短生命周期 Session / Redis DB client
@@ -55,14 +60,17 @@ FastAPI lifespan
 
 1. 创建 `PostgresManager`。
 2. 创建 `RedisManager`。
-3. PostgreSQL 执行 `SELECT 1`，Redis 默认 DB 执行 `PING`。
-4. 将管理器写入 `app.state`。
-5. 应用开始接收请求。
+3. 创建 `PostgresCheckpointerManager`。
+4. PostgreSQL 执行 `SELECT 1`，Redis 默认 DB 执行 `PING`。
+5. Checkpointer 校验 `checkpoint` schema 并执行 `AsyncPostgresSaver.setup()`。
+6. 将管理器、共享 checkpointer 和 Agent 工厂注册表写入 `app.state`。
+7. 应用开始接收请求。
 
 关闭顺序：
 
-1. 关闭所有已创建的 Redis 客户端和连接池。
-2. 释放 PostgreSQL Engine。
+1. 关闭 Checkpointer 的 `psycopg_pool.AsyncConnectionPool`。
+2. 关闭所有已创建的 Redis 客户端和连接池。
+3. 释放 PostgreSQL Engine。
 
 任一连接失败都会阻止应用启动。
 
@@ -167,12 +175,13 @@ POSTGRES_ECHO=false
 
 ### Schema
 
-当前数据库为一个 PostgreSQL 数据库、两个 schema：
+当前数据库为一个 PostgreSQL 数据库、三个业务/运行 schema：
 
 ```text
 deepsearch_db
 ├── business
 ├── vector_store
+├── checkpoint       # LangGraph checkpoint 表
 └── public
 ```
 
@@ -180,6 +189,35 @@ deepsearch_db
 
 初始化脚本只会在 PostgreSQL 数据目录首次创建时执行。已有数据卷需要手动创建新
 schema 或通过后续迁移工具处理。
+
+### LangGraph Checkpointer
+
+[postgres/checkpointer.py](postgres/checkpointer.py) 提供
+`PostgresCheckpointerManager`，负责：
+
+- 创建独立的 `psycopg_pool.AsyncConnectionPool`
+- 每条连接执行 `SET search_path TO checkpoint, public`
+- 校验 `checkpoint` schema 已存在
+- 创建 `AsyncPostgresSaver` 并执行 `setup()`
+- 应用关闭时释放连接池
+
+Checkpointer 与业务连接管理器共用连接信息，但不共用 SQLAlchemy Engine。
+`checkpoint` schema 由 [01-init.sql](../../docker/postgres/01-init.sql) 初始化；
+已有数据卷需先手工执行：
+
+```sql
+CREATE SCHEMA IF NOT EXISTS checkpoint AUTHORIZATION <应用数据库角色>;
+GRANT USAGE, CREATE ON SCHEMA checkpoint TO <应用数据库角色>;
+```
+
+Checkpointer 配置：
+
+```env
+POSTGRES_CHECKPOINTER_SCHEMA=checkpoint
+POSTGRES_CHECKPOINTER_POOL_MIN_SIZE=1
+POSTGRES_CHECKPOINTER_POOL_MAX_SIZE=5
+POSTGRES_CHECKPOINTER_CONNECT_TIMEOUT=10
+```
 
 ## Redis
 

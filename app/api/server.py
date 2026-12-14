@@ -19,6 +19,7 @@ from fastapi import (
     File,
     Form,
     HTTPException,
+    Request,
     UploadFile,
     WebSocket,
     WebSocketDisconnect,
@@ -27,8 +28,15 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from app.agent.main_agent import run_deep_agent
+from app.agent.main_agent import (
+    AGENT_REGISTRY,
+    DEFAULT_AGENT_ID,
+    create_session_graph,
+    run_deep_agent,
+)
+from app.api.dependencies import get_agent_registry, get_checkpointer
 from app.api.monitor import manager
+from app.infrastructure.postgres.checkpointer import PostgresCheckpointerManager
 from app.infrastructure.postgres.manager import PostgresManager
 from app.infrastructure.postgres.settings import PostgresSettings
 from app.infrastructure.redis.manager import RedisManager
@@ -49,26 +57,34 @@ async def lifespan(_app: FastAPI):
 
     postgres = PostgresManager(PostgresSettings())
     redis = RedisManager(RedisSettings())
+    checkpointer_manager = PostgresCheckpointerManager(postgres.settings)
 
     try:
         await postgres.connect()
         await redis.connect()
+        await checkpointer_manager.connect()
     except BaseException:
+        await checkpointer_manager.close()
         await redis.close()
         await postgres.close()
         raise
 
     _app.state.postgres = postgres
     _app.state.redis = redis
+    _app.state.checkpointer_manager = checkpointer_manager
+    _app.state.checkpointer = checkpointer_manager.get_checkpointer()
+    _app.state.agent_registry = AGENT_REGISTRY
     print(
-        "[Server] PostgreSQL and Redis connected: "
+        "[Server] PostgreSQL, checkpointer, and Redis connected: "
         f"{postgres.settings.host}:{postgres.settings.port}/"
-        f"{postgres.settings.db}"
+        f"{postgres.settings.db} (checkpoint schema: "
+        f"{postgres.settings.checkpointer_schema})"
     )
 
     try:
         yield
     finally:
+        await checkpointer_manager.close()
         await redis.close()
         await postgres.close()
 
@@ -104,7 +120,8 @@ class TaskRequest(BaseModel):
     """前端启动任务时提交的请求体。"""
 
     query: str
-    thread_id: str = None
+    thread_id: str | None = None
+    agent_id: str = DEFAULT_AGENT_ID
 
 
 def _forget_task(thread_id: str, task: asyncio.Task) -> None:
@@ -119,14 +136,20 @@ def _forget_task(thread_id: str, task: asyncio.Task) -> None:
 
 
 @app.post("/api/task")
-async def run_task(request: TaskRequest):
+async def run_task(payload: TaskRequest, request: Request):
     """
     启动一次 DeepAgents 后台任务。
 
     HTTP 请求只负责创建后台协程并立即返回，后续执行轨迹、子智能体调用和最终
     答案都会由 monitor 通过 `/ws/{thread_id}` 推送给同一会话的前端。
     """
-    thread_id = request.thread_id or str(uuid.uuid4())
+    agent_registry = get_agent_registry(request)
+    if payload.agent_id not in agent_registry:
+        raise HTTPException(status_code=400, detail="不支持的 Agent")
+
+    checkpointer = get_checkpointer(request)
+    compiled_session_graph = create_session_graph(agent_registry, checkpointer)
+    thread_id = payload.thread_id or str(uuid.uuid4())
 
     # 同一个 thread_id 只保留一个活跃任务，新任务会先取消旧任务，避免并发写同一会话目录
     old_task = active_tasks.get(thread_id)
@@ -134,7 +157,14 @@ async def run_task(request: TaskRequest):
         old_task.cancel()
 
     # create_task 把长耗时 Agent 执行交给事件循环，接口本身不用等待最终结果
-    task = asyncio.create_task(run_deep_agent(request.query, thread_id))
+    task = asyncio.create_task(
+        run_deep_agent(
+            payload.query,
+            thread_id,
+            payload.agent_id,
+            compiled_session_graph,
+        )
+    )
     active_tasks[thread_id] = task
     task.add_done_callback(lambda finished_task: _forget_task(thread_id, finished_task))
 
