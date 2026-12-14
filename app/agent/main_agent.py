@@ -1,7 +1,7 @@
 """
 主智能体组装、会话根图与异步执行模块
 
-负责把模型、主提示词、文件类工具和三个专家子智能体封装为 Agent 子图工厂，
+负责把模型、主提示词、文件类工具和专家子智能体封装为 Agent 子图工厂，
 并按前端传入的 agent_id 组装会话根图。checkpoint 状态由应用级共享的
 PostgreSQL checkpointer 按 thread_id 持久化，模块中不再保存固定 Agent 实例。
 """
@@ -44,7 +44,6 @@ def _load_research_components() -> dict[str, Any]:
     """Import model, prompts, tools, and subagents only when a task starts."""
     from app.agent.llm import model
     from app.agent.prompts import main_agent_content
-    from app.agent.subagents.database_query_agent import database_query_agent
     from app.agent.subagents.knowledge_base_agent import knowledge_base_agent
     from app.agent.subagents.network_search_agent import network_search_agent
     from app.tools.markdown_tools import generate_markdown
@@ -56,7 +55,6 @@ def _load_research_components() -> dict[str, Any]:
         "system_prompt": main_agent_content["system_prompt"],
         "tools": [generate_markdown, convert_md_to_pdf, read_file_content],
         "subagents": [
-            database_query_agent,
             network_search_agent,
             knowledge_base_agent,
         ],
