@@ -13,8 +13,9 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 
-import app.agent.main_agent as main_agent_module
-from app.agent.main_agent import UnknownAgentError
+import app.agent.agent_runtime as agent_runtime_module
+import app.agent.research_agent as research_agent_module
+from app.agent.agent_runtime import UnknownAgentError
 from app.dao.repository.session_history import (
     SessionHistoryMessage,
     SessionHistoryRepository,
@@ -136,30 +137,30 @@ def test_resolve_agent_factory_and_checkpoint_key() -> None:
     factory = object()
     registry = {"research": factory}
 
-    assert main_agent_module.resolve_agent_factory(registry, "research") is factory
+    assert agent_runtime_module.resolve_agent_factory(registry, "research") is factory
     with pytest.raises(UnknownAgentError, match="不支持的 Agent"):
-        main_agent_module.resolve_agent_factory(registry, "unknown")
+        agent_runtime_module.resolve_agent_factory(registry, "unknown")
     with pytest.raises(UnknownAgentError, match="不支持的 Agent"):
-        main_agent_module.resolve_agent_factory(registry, "Bad:ID")
+        agent_runtime_module.resolve_agent_factory(registry, "Bad:ID")
 
     assert (
-        main_agent_module.build_checkpoint_thread_id(
+        agent_runtime_module.build_checkpoint_thread_id(
             "session-a",
             "research",
         )
         == "agent:research:session-a"
     )
-    assert main_agent_module.build_checkpoint_thread_id(
+    assert agent_runtime_module.build_checkpoint_thread_id(
         "session-a",
         "database",
-    ) != main_agent_module.build_checkpoint_thread_id("session-a", "research")
+    ) != agent_runtime_module.build_checkpoint_thread_id("session-a", "research")
 
     with pytest.raises(ValueError, match="thread_id"):
-        main_agent_module.build_checkpoint_thread_id("", "research")
+        agent_runtime_module.build_checkpoint_thread_id("", "research")
     with pytest.raises(ValueError, match="thread_id"):
-        main_agent_module.build_checkpoint_thread_id("../escape", "research")
+        agent_runtime_module.build_checkpoint_thread_id("../escape", "research")
     with pytest.raises(ValueError, match="agent_id"):
-        main_agent_module.build_checkpoint_thread_id("session-a", "invalid:id")
+        agent_runtime_module.build_checkpoint_thread_id("session-a", "invalid:id")
 
 
 def test_create_research_agent_passes_shared_checkpointer(monkeypatch) -> None:
@@ -168,7 +169,7 @@ def test_create_research_agent_passes_shared_checkpointer(monkeypatch) -> None:
     captured: dict = {}
 
     monkeypatch.setattr(
-        main_agent_module,
+        research_agent_module,
         "_load_research_components",
         lambda: {
             "model": object(),
@@ -183,18 +184,18 @@ def test_create_research_agent_passes_shared_checkpointer(monkeypatch) -> None:
         return sentinel
 
     monkeypatch.setattr(
-        main_agent_module,
+        research_agent_module,
         "create_deep_agent",
         fake_create_deep_agent,
     )
 
-    result = main_agent_module.create_research_agent(checkpointer)
+    result = research_agent_module.create_research_agent(checkpointer)
 
     assert result is sentinel
     assert captured["checkpointer"] is checkpointer
     assert captured["name"] == "research"
-    assert main_agent_module.AGENT_REGISTRY == {
-        "research": main_agent_module.create_research_agent
+    assert agent_runtime_module.AGENT_REGISTRY == {
+        "research": research_agent_module.create_research_agent
     }
 
 
@@ -222,12 +223,12 @@ def test_run_deep_agent_creates_graph_in_background_and_records_history(
         factory_calls.append((shared_checkpointer, threading.get_ident()))
         return fake_graph
 
-    monkeypatch.setattr(main_agent_module, "manager", fake_manager)
-    monkeypatch.setattr(main_agent_module, "project_root_path", tmp_path)
+    monkeypatch.setattr(agent_runtime_module, "manager", fake_manager)
+    monkeypatch.setattr(agent_runtime_module, "project_root_path", tmp_path)
     caller_thread_id = threading.get_ident()
 
     asyncio.run(
-        main_agent_module.run_deep_agent(
+        agent_runtime_module.run_deep_agent(
             "查询行业趋势",
             "test-thread",
             "research",
@@ -293,12 +294,12 @@ def test_run_deep_agent_does_not_record_cancelled_or_failed_turns(
     session_history = FakeSessionHistory()
     cancelled_graph = FakeGraph("", cancelled=True)
 
-    monkeypatch.setattr(main_agent_module, "manager", fake_manager)
-    monkeypatch.setattr(main_agent_module, "project_root_path", tmp_path)
+    monkeypatch.setattr(agent_runtime_module, "manager", fake_manager)
+    monkeypatch.setattr(agent_runtime_module, "project_root_path", tmp_path)
 
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(
-            main_agent_module.run_deep_agent(
+            agent_runtime_module.run_deep_agent(
                 "取消任务",
                 "cancel-thread",
                 "research",
@@ -320,7 +321,7 @@ def test_run_deep_agent_does_not_record_cancelled_or_failed_turns(
         raise RuntimeError("factory failed")
 
     asyncio.run(
-        main_agent_module.run_deep_agent(
+        agent_runtime_module.run_deep_agent(
             "失败任务",
             "error-thread",
             "research",
@@ -343,11 +344,11 @@ def test_run_deep_agent_rejects_unsafe_session_before_creating_paths(
 ) -> None:
     fake_manager = FakeManager()
     session_history = FakeSessionHistory()
-    monkeypatch.setattr(main_agent_module, "manager", fake_manager)
-    monkeypatch.setattr(main_agent_module, "project_root_path", tmp_path)
+    monkeypatch.setattr(agent_runtime_module, "manager", fake_manager)
+    monkeypatch.setattr(agent_runtime_module, "project_root_path", tmp_path)
 
     asyncio.run(
-        main_agent_module.run_deep_agent(
+        agent_runtime_module.run_deep_agent(
             "危险路径",
             "../escape",
             "research",
@@ -379,12 +380,12 @@ def test_graph_construction_does_not_block_event_loop(
         assert release.wait(timeout=2)
         return FakeGraph("后台构建完成")
 
-    monkeypatch.setattr(main_agent_module, "manager", fake_manager)
-    monkeypatch.setattr(main_agent_module, "project_root_path", tmp_path)
+    monkeypatch.setattr(agent_runtime_module, "manager", fake_manager)
+    monkeypatch.setattr(agent_runtime_module, "project_root_path", tmp_path)
 
     async def run() -> None:
         task = asyncio.create_task(
-            main_agent_module.run_deep_agent(
+            agent_runtime_module.run_deep_agent(
                 "检查事件循环",
                 "loop-responsive",
                 "research",
@@ -432,11 +433,11 @@ def test_run_deep_agent_publishes_error_when_history_commit_fails(
             raise RuntimeError("history commit failed")
 
     fake_manager = FakeManager()
-    monkeypatch.setattr(main_agent_module, "manager", fake_manager)
-    monkeypatch.setattr(main_agent_module, "project_root_path", tmp_path)
+    monkeypatch.setattr(agent_runtime_module, "manager", fake_manager)
+    monkeypatch.setattr(agent_runtime_module, "project_root_path", tmp_path)
 
     asyncio.run(
-        main_agent_module.run_deep_agent(
+        agent_runtime_module.run_deep_agent(
             "历史提交失败",
             "history-error",
             "research",
@@ -544,11 +545,11 @@ def test_direct_agents_isolate_private_context_and_share_public_history(
         "database": make_direct_agent_factory("database", graphs),
     }
 
-    monkeypatch.setattr(main_agent_module, "manager", fake_manager)
-    monkeypatch.setattr(main_agent_module, "project_root_path", tmp_path)
+    monkeypatch.setattr(agent_runtime_module, "manager", fake_manager)
+    monkeypatch.setattr(agent_runtime_module, "project_root_path", tmp_path)
 
     async def run() -> None:
-        await main_agent_module.run_deep_agent(
+        await agent_runtime_module.run_deep_agent(
             "第一问",
             "session-a",
             "research",
@@ -556,7 +557,7 @@ def test_direct_agents_isolate_private_context_and_share_public_history(
             checkpointer,
             history,
         )
-        await main_agent_module.run_deep_agent(
+        await agent_runtime_module.run_deep_agent(
             "第二问",
             "session-a",
             "database",
@@ -564,7 +565,7 @@ def test_direct_agents_isolate_private_context_and_share_public_history(
             checkpointer,
             history,
         )
-        await main_agent_module.run_deep_agent(
+        await agent_runtime_module.run_deep_agent(
             "第三问",
             "session-a",
             "research",
@@ -628,7 +629,7 @@ def test_internal_subagent_generates_nested_namespace() -> None:
     compiled = parent.compile(checkpointer=checkpointer)
     config = {
         "configurable": {
-            "thread_id": main_agent_module.build_checkpoint_thread_id(
+            "thread_id": agent_runtime_module.build_checkpoint_thread_id(
                 "session-a",
                 "research",
             )
@@ -668,8 +669,8 @@ def test_live_research_database_research_chain(
         "research": make_direct_agent_factory("research", graphs),
         "database": make_direct_agent_factory("database", graphs),
     }
-    monkeypatch.setattr(main_agent_module, "manager", fake_manager)
-    monkeypatch.setattr(main_agent_module, "project_root_path", tmp_path)
+    monkeypatch.setattr(agent_runtime_module, "manager", fake_manager)
+    monkeypatch.setattr(agent_runtime_module, "project_root_path", tmp_path)
 
     async def run() -> None:
         postgres = PostgresManager(settings)
@@ -681,7 +682,7 @@ def test_live_research_database_research_chain(
             await history.ensure_schema()
             checkpointer = checkpointer_manager.get_checkpointer()
 
-            await main_agent_module.run_deep_agent(
+            await agent_runtime_module.run_deep_agent(
                 "第一问",
                 session_id,
                 "research",
@@ -689,7 +690,7 @@ def test_live_research_database_research_chain(
                 checkpointer,
                 history,
             )
-            await main_agent_module.run_deep_agent(
+            await agent_runtime_module.run_deep_agent(
                 "第二问",
                 session_id,
                 "database",
@@ -697,7 +698,7 @@ def test_live_research_database_research_chain(
                 checkpointer,
                 history,
             )
-            await main_agent_module.run_deep_agent(
+            await agent_runtime_module.run_deep_agent(
                 "第三问",
                 session_id,
                 "research",
@@ -734,7 +735,7 @@ def test_live_research_database_research_chain(
             research_state = await graphs["research"].aget_state(
                 {
                     "configurable": {
-                        "thread_id": main_agent_module.build_checkpoint_thread_id(
+                        "thread_id": agent_runtime_module.build_checkpoint_thread_id(
                             session_id,
                             "research",
                         )
@@ -744,7 +745,7 @@ def test_live_research_database_research_chain(
             database_state = await graphs["database"].aget_state(
                 {
                     "configurable": {
-                        "thread_id": main_agent_module.build_checkpoint_thread_id(
+                        "thread_id": agent_runtime_module.build_checkpoint_thread_id(
                             session_id,
                             "database",
                         )

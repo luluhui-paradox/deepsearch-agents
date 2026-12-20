@@ -14,6 +14,10 @@
 research -> create_research_agent
 ```
 
+`create_research_agent` 定义在 `app/agent/research_agent.py`，负责组装 research
+顶层 Agent 的模型、提示词、工具和内部子智能体；`agent_runtime.py` 负责将工厂
+注册到静态白名单，并在任务启动时调用工厂、编译图和执行任务。
+
 工厂协议：
 
 ```text

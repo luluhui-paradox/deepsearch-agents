@@ -1,5 +1,5 @@
 """
-主智能体注册表、单 Agent 图创建与后台异步执行模块。
+顶层 Agent 注册表、Agent 图后台构建与任务执行模块。
 
 每个可选顶层 Agent 以稳定的 agent_id 注册到服务端白名单。任务启动时只创建被选中
 Agent 的一张图，并将它直接作为顶层图执行；checkpoint 状态按
@@ -18,11 +18,11 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
-from deepagents import create_deep_agent
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph.state import CompiledStateGraph
 
+from app.agent.research_agent import RESEARCH_AGENT_ID, create_research_agent
 from app.api.agent_events import (
     GraphEventNormalizer,
     RunEventPublisher,
@@ -35,7 +35,7 @@ from app.dao.repository.session_history import (
     SessionHistoryRepository,
 )
 
-DEFAULT_AGENT_ID = "research"
+DEFAULT_AGENT_ID = RESEARCH_AGENT_ID
 AGENT_ID_PATTERN = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")
 SESSION_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
 AgentFactory = Callable[[BaseCheckpointSaver], CompiledStateGraph]
@@ -44,38 +44,6 @@ AgentRegistry = Mapping[str, AgentFactory]
 
 class UnknownAgentError(ValueError):
     """Raised when a request selects an Agent outside the server allowlist."""
-
-
-def _load_research_components() -> dict[str, Any]:
-    """Import model, prompts, tools, and subagents only when a task starts."""
-    from app.agent.llm import model
-    from app.agent.prompts import main_agent_content
-    from app.agent.subagents.knowledge_base_agent import knowledge_base_agent
-    from app.agent.subagents.network_search_agent import network_search_agent
-    from app.tools.markdown_tools import generate_markdown
-    from app.tools.pdf_tools import convert_md_to_pdf
-    from app.tools.upload_file_read_tool import read_file_content
-
-    return {
-        "model": model,
-        "system_prompt": main_agent_content["system_prompt"],
-        "tools": [generate_markdown, convert_md_to_pdf, read_file_content],
-        "subagents": [
-            network_search_agent,
-            knowledge_base_agent,
-        ],
-    }
-
-
-def create_research_agent(
-    checkpointer: BaseCheckpointSaver,
-) -> CompiledStateGraph:
-    """Create only the research DeepAgent graph for one background task."""
-    return create_deep_agent(
-        checkpointer=checkpointer,
-        name=DEFAULT_AGENT_ID,
-        **_load_research_components(),
-    )
 
 
 AGENT_REGISTRY: dict[str, AgentFactory] = {
@@ -144,7 +112,7 @@ async def _build_agent_graph(
         executor.shutdown(wait=True)
 
 
-# 当前文件位于 app/agent/main_agent.py，parents[1] 即 app 目录
+# 当前文件位于 app/agent/agent_runtime.py，parents[1] 即 app 目录
 project_root_path = Path(__file__).parents[1].resolve()
 
 

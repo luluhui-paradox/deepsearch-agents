@@ -163,7 +163,8 @@ deepsearch-agents/
 │   ├── agent/
 │   │   ├── subagents/              # 网络搜索、数据库查询、RAGFlow 三个子智能体
 │   │   ├── llm.py                  # OpenAI 兼容模型初始化
-│   │   ├── main_agent.py           # 主智能体组装与 run_deep_agent 执行入口
+│   │   ├── research_agent.py       # research 顶层 Agent 的组件组装与图工厂
+│   │   ├── agent_runtime.py        # 顶层 Agent 注册与后台执行入口
 │   │   └── prompts.py              # 读取 app/prompt/prompts.yml
 │   ├── api/
 │   │   ├── dependencies.py         # 从 app.state 获取数据库和 Redis 管理器

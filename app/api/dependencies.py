@@ -14,7 +14,7 @@ from app.infrastructure.redis.manager import RedisManager
 if TYPE_CHECKING:
     from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 
-    from app.agent.main_agent import AgentFactory
+    from app.agent.agent_runtime import AgentFactory
     from app.dao.repository.session_history import SessionHistoryRepository
 
 

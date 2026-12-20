@@ -29,7 +29,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, field_validator
 
-from app.agent.main_agent import (
+from app.agent.agent_runtime import (
     AGENT_REGISTRY,
     DEFAULT_AGENT_ID,
     UnknownAgentError,

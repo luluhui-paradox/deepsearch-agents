@@ -12,7 +12,7 @@ from pydantic import ValidationError
 from sqlalchemy import text
 
 import app.infrastructure.postgres.checkpointer as checkpointer_module
-from app.agent.main_agent import build_checkpoint_thread_id
+from app.agent.agent_runtime import build_checkpoint_thread_id
 from app.infrastructure.postgres.checkpointer import PostgresCheckpointerManager
 from app.infrastructure.postgres.errors import PostgresCheckpointerError
 from app.infrastructure.postgres.manager import PostgresManager

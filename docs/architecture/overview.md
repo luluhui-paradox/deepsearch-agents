@@ -35,7 +35,8 @@ checkpointer、Agent 工厂注册表和按外部会话 ID 登记的后台任务�
 | 组件 | 主要职责 | 生命周期 |
 |---|---|---|
 | `app/api/server.py` | HTTP/WebSocket 入口、任务校验、取消和后台任务登记 | 应用级 |
-| `app/agent/main_agent.py` | Agent 工厂注册表、单 Agent 图构造、执行和公共历史接入 | 应用级模块 |
+| `app/agent/agent_runtime.py` | Agent 工厂注册表、后台图构建、任务执行和公共历史接入 | 应用级模块 |
+| `app/agent/research_agent.py` | `research` 顶层 Agent 的组件组装与图工厂 | 应用级模块 |
 | `app/api/agent_events.py` | LangGraph 事件归一化、脱敏、截断和发布 | 任务级 |
 | `app/api/monitor.py` | 按外部 `thread_id` 管理 WebSocket 和发送事件 | 应用级 |
 | `PostgresManager` | 业务 SQLAlchemy Engine、Session 工厂和连接池 | 应用级 |
