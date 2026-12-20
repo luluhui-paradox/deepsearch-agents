@@ -15,6 +15,7 @@ if TYPE_CHECKING:
     from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 
     from app.agent.main_agent import AgentFactory
+    from app.dao.repository.session_history import SessionHistoryRepository
 
 
 def get_postgres_manager(request: Request) -> PostgresManager:
@@ -35,6 +36,11 @@ def get_checkpointer(request: Request) -> AsyncPostgresSaver:
 def get_agent_registry(request: Request) -> dict[str, AgentFactory]:
     """Return the server-side allowlist of selectable Agent factories."""
     return request.app.state.agent_registry
+
+
+def get_session_history(request: Request) -> SessionHistoryRepository:
+    """Return the application-wide public session history repository."""
+    return request.app.state.session_history
 
 
 async def get_db_session(request: Request) -> AsyncIterator[AsyncSession]:

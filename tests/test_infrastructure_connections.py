@@ -11,6 +11,7 @@ from app.api.dependencies import (
     get_checkpointer,
     get_postgres_manager,
     get_redis_manager,
+    get_session_history,
 )
 from app.infrastructure.postgres.manager import PostgresManager, session_scope
 from app.infrastructure.postgres.settings import PostgresSettings
@@ -119,6 +120,7 @@ def test_dependencies_read_managers_from_app_state() -> None:
     redis = object()
     checkpointer = object()
     agent_registry = {"research": object()}
+    session_history = object()
     request = SimpleNamespace(
         app=SimpleNamespace(
             state=SimpleNamespace(
@@ -126,6 +128,7 @@ def test_dependencies_read_managers_from_app_state() -> None:
                 redis=redis,
                 checkpointer=checkpointer,
                 agent_registry=agent_registry,
+                session_history=session_history,
             )
         )
     )
@@ -134,6 +137,7 @@ def test_dependencies_read_managers_from_app_state() -> None:
     assert get_redis_manager(request) is redis
     assert get_checkpointer(request) is checkpointer
     assert get_agent_registry(request) is agent_registry
+    assert get_session_history(request) is session_history
 
 
 @pytest.mark.integration

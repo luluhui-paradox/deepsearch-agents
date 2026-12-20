@@ -9,7 +9,9 @@
 连接层只解决“如何可靠地创建、复用、检查和释放连接”，不包含业务 Repository、
 缓存策略、Agent 工具或业务表模型。
 
-设计评审文档位于 [docs/dao-connection-design.md](../../docs/dao-connection-design.md)。
+当前架构见 [docs/architecture/persistence.md](../../docs/architecture/persistence.md)。
+历史实施设计见
+[docs/lifecycle/20261207/dao-redis-connection/design.md](../../docs/lifecycle/20261207/dao-redis-connection/design.md)。
 
 ## 目录结构
 

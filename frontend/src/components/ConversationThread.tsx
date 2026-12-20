@@ -27,6 +27,8 @@ export interface ChatTurn {
   isRunning: boolean;
   result: string;
   timestamp: string;
+  agentId?: string;
+  historical?: boolean;
 }
 
 interface ConversationThreadProps {
@@ -310,12 +312,17 @@ function ThinkingLoader({ durationLabel }: { durationLabel: string }) {
 }
 
 function AssistantMessage({
+  agentId,
   events,
   files,
+  historical,
   isRunning,
   result,
   timestamp,
-}: Pick<ChatTurn, "events" | "files" | "isRunning" | "result" | "timestamp">) {
+}: Pick<
+  ChatTurn,
+  "agentId" | "events" | "files" | "historical" | "isRunning" | "result" | "timestamp"
+>) {
   const [now, setNow] = useState(Date.now());
 
   useEffect(() => {
@@ -332,32 +339,36 @@ function AssistantMessage({
 
   const durationLabel = getThinkingDuration(events, timestamp, isRunning, now);
   const isCancelled = events.some((event) => event.event === "task_cancelled");
-  const syncLabel = isRunning
-    ? `生成中 · 思考 ${durationLabel}`
-    : `${isCancelled ? "已取消" : "已同步"} · 用时 ${durationLabel}`;
+  const syncLabel = historical
+    ? "历史记录"
+    : isRunning
+      ? `生成中 · 思考 ${durationLabel}`
+      : `${isCancelled ? "已取消" : "已同步"} · 用时 ${durationLabel}`;
 
   return (
     <article className="chat-message chat-message--assistant">
       <div className="message-avatar">AI</div>
       <div className="message-bubble">
         <div className="message-meta">
-          <span>DeepSearch Agents</span>
+          <span>{agentId ? `DeepSearch Agents · ${agentId}` : "DeepSearch Agents"}</span>
           <time>{syncLabel}</time>
         </div>
 
-        <details
-          className="thinking-block"
-          open={isRunning || events.length > 0}
-        >
-          <summary>
-            <span>
-              <BranchesOutlined aria-hidden />
-              深度研搜过程
-            </span>
-            <strong>{events.length}</strong>
-          </summary>
-          <ThinkingTimeline events={events} />
-        </details>
+        {!historical || events.length > 0 ? (
+          <details
+            className="thinking-block"
+            open={isRunning || events.length > 0}
+          >
+            <summary>
+              <span>
+                <BranchesOutlined aria-hidden />
+                深度研搜过程
+              </span>
+              <strong>{events.length}</strong>
+            </summary>
+            <ThinkingTimeline events={events} />
+          </details>
+        ) : null}
 
         {result ? (
           <div className="assistant-answer">
@@ -445,8 +456,10 @@ export function ConversationThread({
             </div>
           </article>
           <AssistantMessage
+            agentId={turn.agentId}
             events={turn.events}
             files={turn.files}
+            historical={turn.historical}
             isRunning={turn.isRunning}
             result={turn.result}
             timestamp={turn.timestamp}

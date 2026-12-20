@@ -8,10 +8,11 @@ WebSocket 长连接。HTTP 接口只做轻量调度，真正的 DeepAgents 执�
 
 import asyncio
 import shutil
-import uuid
 from contextlib import asynccontextmanager
+from datetime import datetime
 from pathlib import Path
-from typing import List
+from typing import Annotated
+from uuid import UUID, uuid4
 
 import uvicorn
 from fastapi import (
@@ -26,16 +27,23 @@ from fastapi import (
 )
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
 from app.agent.main_agent import (
     AGENT_REGISTRY,
     DEFAULT_AGENT_ID,
-    create_session_graph,
+    UnknownAgentError,
+    resolve_agent_factory,
     run_deep_agent,
+    validate_session_id,
 )
-from app.api.dependencies import get_agent_registry, get_checkpointer
+from app.api.dependencies import (
+    get_agent_registry,
+    get_checkpointer,
+    get_session_history,
+)
 from app.api.monitor import manager
+from app.dao.repository.session_history import SessionHistoryRepository
 from app.infrastructure.postgres.checkpointer import PostgresCheckpointerManager
 from app.infrastructure.postgres.manager import PostgresManager
 from app.infrastructure.postgres.settings import PostgresSettings
@@ -58,9 +66,11 @@ async def lifespan(_app: FastAPI):
     postgres = PostgresManager(PostgresSettings())
     redis = RedisManager(RedisSettings())
     checkpointer_manager = PostgresCheckpointerManager(postgres.settings)
+    session_history = SessionHistoryRepository(postgres)
 
     try:
         await postgres.connect()
+        await session_history.ensure_schema()
         await redis.connect()
         await checkpointer_manager.connect()
     except BaseException:
@@ -74,6 +84,7 @@ async def lifespan(_app: FastAPI):
     _app.state.checkpointer_manager = checkpointer_manager
     _app.state.checkpointer = checkpointer_manager.get_checkpointer()
     _app.state.agent_registry = AGENT_REGISTRY
+    _app.state.session_history = session_history
     print(
         "[Server] PostgreSQL, checkpointer, and Redis connected: "
         f"{postgres.settings.host}:{postgres.settings.port}/"
@@ -123,6 +134,34 @@ class TaskRequest(BaseModel):
     thread_id: str | None = None
     agent_id: str = DEFAULT_AGENT_ID
 
+    @field_validator("thread_id")
+    @classmethod
+    def validate_thread_id(cls, value: str | None) -> str | None:
+        """Reject unsafe client IDs before they reach paths or checkpoint keys."""
+        if value is None:
+            return None
+        return validate_session_id(value)
+
+
+class SessionHistoryMessageResponse(BaseModel):
+    """One public user or assistant message used to restore a session."""
+
+    sequence: int
+    message_id: UUID
+    session_id: str
+    agent_id: str
+    run_id: UUID
+    role: str
+    content: str
+    created_at: datetime
+
+
+class SessionHistoryResponse(BaseModel):
+    """Ordered public history for one session."""
+
+    session_id: str
+    messages: list[SessionHistoryMessageResponse]
+
 
 def _forget_task(thread_id: str, task: asyncio.Task) -> None:
     """
@@ -144,12 +183,14 @@ async def run_task(payload: TaskRequest, request: Request):
     答案都会由 monitor 通过 `/ws/{thread_id}` 推送给同一会话的前端。
     """
     agent_registry = get_agent_registry(request)
-    if payload.agent_id not in agent_registry:
-        raise HTTPException(status_code=400, detail="不支持的 Agent")
+    try:
+        agent_factory = resolve_agent_factory(agent_registry, payload.agent_id)
+    except UnknownAgentError as exc:
+        raise HTTPException(status_code=400, detail="不支持的 Agent") from exc
 
     checkpointer = get_checkpointer(request)
-    compiled_session_graph = create_session_graph(agent_registry, checkpointer)
-    thread_id = payload.thread_id or str(uuid.uuid4())
+    session_history = get_session_history(request)
+    thread_id = payload.thread_id or str(uuid4())
 
     # 同一个 thread_id 只保留一个活跃任务，新任务会先取消旧任务，避免并发写同一会话目录
     old_task = active_tasks.get(thread_id)
@@ -162,13 +203,46 @@ async def run_task(payload: TaskRequest, request: Request):
             payload.query,
             thread_id,
             payload.agent_id,
-            compiled_session_graph,
+            agent_factory,
+            checkpointer,
+            session_history,
         )
     )
     active_tasks[thread_id] = task
     task.add_done_callback(lambda finished_task: _forget_task(thread_id, finished_task))
 
     return {"status": "started", "thread_id": thread_id}
+
+
+@app.get(
+    "/api/sessions/{session_id}/messages",
+    response_model=SessionHistoryResponse,
+)
+async def list_session_messages(session_id: str, request: Request):
+    """Return shared public history for a session in sequence order."""
+    try:
+        session_id = validate_session_id(session_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="无效的 thread_id") from exc
+
+    session_history = get_session_history(request)
+    records = await session_history.list_messages(session_id)
+    return SessionHistoryResponse(
+        session_id=session_id,
+        messages=[
+            SessionHistoryMessageResponse(
+                sequence=record.sequence,
+                message_id=record.message_id,
+                session_id=record.session_id,
+                agent_id=record.agent_id,
+                run_id=record.run_id,
+                role=record.role,
+                content=record.content,
+                created_at=record.created_at,
+            )
+            for record in records
+        ],
+    )
 
 
 @app.post("/api/task/{thread_id}/cancel")
@@ -179,6 +253,11 @@ async def cancel_task(thread_id: str):
     注意：取消会向 asyncio.Task 注入 CancelledError。若底层第三方工具正在执行不可中断
     的同步阻塞调用，任务可能需要等该调用返回后才会真正结束。
     """
+    try:
+        thread_id = validate_session_id(thread_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="无效的 thread_id") from exc
+
     task = active_tasks.get(thread_id)
     if not task or task.done():
         active_tasks.pop(thread_id, None)
@@ -191,9 +270,9 @@ async def cancel_task(thread_id: str):
     except asyncio.CancelledError:
         _forget_task(thread_id, task)
         return {"status": "cancelled", "thread_id": thread_id}
-    except asyncio.TimeoutError:
+    except TimeoutError:
         return {"status": "cancelling", "thread_id": thread_id}
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - background task failures map to cancel response
         _forget_task(thread_id, task)
         return {"status": "cancelled", "thread_id": thread_id, "message": str(e)}
 
@@ -202,7 +281,10 @@ async def cancel_task(thread_id: str):
 
 
 @app.post("/api/upload")
-async def upload_files(files: List[UploadFile] = File(...), thread_id: str = Form(...)):
+async def upload_files(
+    files: Annotated[list[UploadFile], File(...)],
+    thread_id: Annotated[str, Form(...)],
+):
     """
     文件上传接口 (File Upload)。
 
@@ -215,6 +297,11 @@ async def upload_files(files: List[UploadFile] = File(...), thread_id: str = For
         files (List[UploadFile]): 文件对象列表。
         thread_id (str): 关联的任务会话 ID。
     """
+    try:
+        thread_id = validate_session_id(thread_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="无效的 thread_id") from exc
+
     # 上传文件先按会话隔离保存，避免不同任务读取到彼此的附件
     target_dir = updated_dir / f"session_{thread_id}"
     target_dir.mkdir(parents=True, exist_ok=True)
@@ -249,7 +336,7 @@ async def download_file(path: str):
 
         if not abs_path.is_relative_to(output_abs):
             return {"error": "拒绝访问: 只能下载输出目录下的文件"}
-    except Exception:
+    except Exception:  # noqa: BLE001 - invalid path input maps to API error response
         return {"error": "无效的路径参数"}
 
     if not abs_path.exists():
@@ -283,7 +370,7 @@ async def list_files(path: str):
             print(f"[ERROR] 拒绝访问: {abs_path} 不在 {output_abs} 目录下")
             return {"error": "拒绝访问: 只能访问输出目录下的文件"}
 
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - path errors map to API error response
         print(f"[ERROR] 路径解析失败: {e}")
         return {"error": f"路径无效: {e}"}
 
@@ -306,7 +393,7 @@ async def list_files(path: str):
                     }
                 )
 
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - filesystem traversal errors map to API response
         print(f"[ERROR] 遍历文件失败: {e}")
         return {"error": str(e)}
 
@@ -343,7 +430,7 @@ async def websocket_endpoint(websocket: WebSocket, thread_id: str):
         manager.disconnect(websocket, thread_id)
         print(f"[WebSocket] 客户端已断开: {thread_id}")
 
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - websocket layer must report and disconnect
         print(f"[WebSocket] 连接异常: {e}")
         manager.disconnect(websocket, thread_id)
 

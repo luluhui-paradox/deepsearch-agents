@@ -1,5 +1,11 @@
 import { API_BASE_URL } from "./config";
-import type { CancelTaskResponse, FileListResponse, TaskResponse, UploadResponse } from "../types";
+import type {
+  CancelTaskResponse,
+  FileListResponse,
+  SessionHistoryResponse,
+  TaskResponse,
+  UploadResponse
+} from "../types";
 
 function apiUrl(path: string): string {
   return `${API_BASE_URL}${path}`;
@@ -40,6 +46,12 @@ export async function cancelTask(threadId: string): Promise<CancelTaskResponse> 
   return requestJson<CancelTaskResponse>(apiUrl(`/api/task/${encodeURIComponent(threadId)}/cancel`), {
     method: "POST"
   });
+}
+
+export async function listSessionHistory(threadId: string): Promise<SessionHistoryResponse> {
+  return requestJson<SessionHistoryResponse>(
+    apiUrl(`/api/sessions/${encodeURIComponent(threadId)}/messages`)
+  );
 }
 
 export async function uploadSessionFiles(

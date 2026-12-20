@@ -1,4 +1,12 @@
-# 智能体事件监控改造方案
+# 智能体事件监控改造实施设计
+
+| 字段 | 值 |
+|---|---|
+| task_id | `20261205-agent-event-monitoring` |
+| 设计状态 | approved |
+| 对应任务 | [task.md](./task.md) |
+| 验收记录 | [acceptance.md](./acceptance.md) |
+| 当前架构 | [agent-runtime.md](../../../architecture/agent-runtime.md)、[interfaces.md](../../../architecture/interfaces.md) |
 
 ## 1. 背景与目标
 
@@ -225,19 +233,5 @@ finally:
 - 原有事件名称和 WebSocket 消息外壳保持兼容。
 - 原始工具输出不会未经截断和脱敏直接发送到浏览器。
 
-## 8. 当前实施状态
-
-已完成：
-
-- 新增 `app/api/agent_events.py`，实现图事件归一化、参数脱敏、输出截断和运行级事件发布。
-- `run_deep_agent` 已切换到 `astream_events(version="v2")`，最终答案从线程状态读取并只发布一次。
-- `monitor.py` 已收敛为 WebSocket 传输层，不再依赖全局 `thread_id` ContextVar。
-- 六个业务工具已移除 `monitor` 依赖。
-- 前端已支持 `tool_end`、`tool_error`、`assistant_complete`，并展示耗时、输出摘要和失败状态。
-- 新增 `pytest` 回归测试，覆盖事件映射、脱敏、截断、最终答案、任务完成和取消。
-
-待使用真实环境验证：
-
-- 使用真实模型、Tavily、MySQL 和 RAGFlow 执行完整任务。
-- 确认 `deepagents==0.7.44` 在真实模型链路中会将子智能体内部工具事件传播至父图事件流。
-- 使用浏览器检查并行子智能体事件的展示效果和分组体验。
+实施结果、验收证据和遗留运行验证项记录在
+[acceptance.md](./acceptance.md)，本文只保留该需求采用的实施设计。

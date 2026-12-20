@@ -1,8 +1,15 @@
-# DAO 与 Redis 连接层设计
+# DAO 与 Redis 连接层实施设计
 
-## 1. 文档状态
+| 字段 | 值 |
+|---|---|
+| task_id | `20261207-dao-redis-connection` |
+| 设计状态 | approved |
+| 对应任务 | [task.md](./task.md) |
+| 验收记录 | [acceptance.md](./acceptance.md) |
+| 当前架构 | [persistence.md](../../../architecture/persistence.md) |
 
-- 状态：已评审并完成连接层实现，集成验证通过
+## 1. 设计范围与边界
+
 - 目标：完成 PostgreSQL/pgvector 和 Redis 的基础连接实现
 - 实施范围：配置读取、连接创建、Session/客户端获取、健康检查、生命周期释放
 - 不在本次范围：缓存策略、缓存键规范、TTL、缓存回源、Repository、业务表模型、Agent 工具重写
@@ -388,7 +395,7 @@ db7_client = await redis_client.get_client(db=7)
 
 ## 10. FastAPI 生命周期接入
 
-现有 [app/api/server.py](../app/api/server.py) 的 `lifespan` 扩展如下：
+现有 `app/api/server.py` 的 `lifespan` 扩展如下：
 
 ```python
 @asynccontextmanager

@@ -57,6 +57,22 @@ export interface UploadResponse {
   files: string[];
 }
 
+export interface SessionHistoryMessage {
+  sequence: number;
+  message_id: string;
+  session_id: string;
+  agent_id: string;
+  run_id: string;
+  role: "user" | "assistant" | string;
+  content: string;
+  created_at: string;
+}
+
+export interface SessionHistoryResponse {
+  session_id: string;
+  messages: SessionHistoryMessage[];
+}
+
 export interface OutputFile {
   name: string;
   type: "file" | string;

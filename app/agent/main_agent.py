@@ -1,24 +1,26 @@
 """
-主智能体组装、会话根图与异步执行模块
+主智能体注册表、单 Agent 图创建与后台异步执行模块。
 
-负责把模型、主提示词、文件类工具和专家子智能体封装为 Agent 子图工厂，
-并按前端传入的 agent_id 组装会话根图。checkpoint 状态由应用级共享的
-PostgreSQL checkpointer 按 thread_id 持久化，模块中不再保存固定 Agent 实例。
+每个可选顶层 Agent 以稳定的 agent_id 注册到服务端白名单。任务启动时只创建被选中
+Agent 的一张图，并将它直接作为顶层图执行；checkpoint 状态按
+``session_id + agent_id`` 隔离。用户可见的会话公共历史由业务 Repository 持久化，
+再按每个 Agent 的历史游标增量注入。
 """
 
 from __future__ import annotations
 
 import asyncio
+import re
 import shutil
+import uuid
 from collections.abc import Callable, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Annotated, Any, TypedDict
+from typing import Any
 
 from deepagents import create_deep_agent
-from langchain_core.messages import AnyMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langgraph.checkpoint.base import BaseCheckpointSaver
-from langgraph.graph import END, START, StateGraph
-from langgraph.graph.message import add_messages
 from langgraph.graph.state import CompiledStateGraph
 
 from app.api.agent_events import (
@@ -28,16 +30,20 @@ from app.api.agent_events import (
 )
 from app.api.context import reset_session_context, set_session_context
 from app.api.monitor import manager
+from app.dao.repository.session_history import (
+    SessionHistoryMessage,
+    SessionHistoryRepository,
+)
 
 DEFAULT_AGENT_ID = "research"
+AGENT_ID_PATTERN = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")
+SESSION_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
 AgentFactory = Callable[[BaseCheckpointSaver], CompiledStateGraph]
+AgentRegistry = Mapping[str, AgentFactory]
 
 
-class SessionState(TypedDict):
-    """Minimal shared state accepted by every selectable top-level Agent."""
-
-    agent_id: str
-    messages: Annotated[list[AnyMessage], add_messages]
+class UnknownAgentError(ValueError):
+    """Raised when a request selects an Agent outside the server allowlist."""
 
 
 def _load_research_components() -> dict[str, Any]:
@@ -64,9 +70,10 @@ def _load_research_components() -> dict[str, Any]:
 def create_research_agent(
     checkpointer: BaseCheckpointSaver,
 ) -> CompiledStateGraph:
-    """Create the existing main DeepAgent as a selectable session subgraph."""
+    """Create only the research DeepAgent graph for one background task."""
     return create_deep_agent(
         checkpointer=checkpointer,
+        name=DEFAULT_AGENT_ID,
         **_load_research_components(),
     )
 
@@ -76,36 +83,65 @@ AGENT_REGISTRY: dict[str, AgentFactory] = {
 }
 
 
-def create_session_graph(
-    agent_registry: Mapping[str, AgentFactory],
+def resolve_agent_factory(
+    registry: AgentRegistry,
+    agent_id: str,
+) -> AgentFactory:
+    """Return the allowlisted factory for an agent_id."""
+    factory = registry.get(agent_id)
+    if factory is None or AGENT_ID_PATTERN.fullmatch(agent_id) is None:
+        raise UnknownAgentError(f"不支持的 Agent: {agent_id!r}")
+    return factory
+
+
+def build_checkpoint_thread_id(session_id: str, agent_id: str) -> str:
+    """Build a checkpoint key isolated by both session and top-level Agent."""
+    validate_session_id(session_id)
+    if AGENT_ID_PATTERN.fullmatch(agent_id) is None:
+        raise ValueError(f"无效的 agent_id: {agent_id!r}")
+    return f"agent:{agent_id}:{session_id}"
+
+
+def validate_session_id(session_id: str) -> str:
+    """Validate the external session ID before using it in paths or keys."""
+    if SESSION_ID_PATTERN.fullmatch(session_id) is None:
+        raise ValueError(
+            "thread_id 只能包含字母、数字、下划线和连字符，"
+            "必须以字母或数字开头且长度不超过 128"
+        )
+    return session_id
+
+
+def _history_message_to_langchain(
+    message: SessionHistoryMessage,
+) -> BaseMessage:
+    """Convert one public history record into a stable LangChain message."""
+    message_id = str(message.message_id)
+    if message.role == "user":
+        return HumanMessage(content=message.content, id=message_id)
+    if message.role == "assistant":
+        return AIMessage(content=message.content, id=message_id)
+    raise ValueError(f"不支持的会话消息角色: {message.role!r}")
+
+
+async def _build_agent_graph(
+    agent_factory: AgentFactory,
     checkpointer: BaseCheckpointSaver,
 ) -> CompiledStateGraph:
-    """Build a session root graph that routes to one Agent subgraph."""
-    if not agent_registry:
-        raise ValueError("Agent 注册表不能为空")
-
-    agent_nodes = {agent_id: f"agent_{agent_id}" for agent_id in agent_registry}
-    root = StateGraph(SessionState)
-
-    for agent_id, factory in agent_registry.items():
-        root.add_node(agent_nodes[agent_id], factory(checkpointer))
-
-    async def route_session(state: SessionState) -> str:
-        agent_id = state.get("agent_id")
-        node_name = agent_nodes.get(agent_id or "")
-        if node_name is None:
-            raise ValueError(f"不支持的 Agent: {agent_id!r}")
-        return node_name
-
-    root.add_conditional_edges(
-        START,
-        route_session,
-        {node_name: node_name for node_name in agent_nodes.values()},
+    """Build one Agent graph in a dedicated worker without blocking the event loop."""
+    loop = asyncio.get_running_loop()
+    executor = ThreadPoolExecutor(
+        max_workers=1,
+        thread_name_prefix="agent-graph",
     )
-    for node_name in agent_nodes.values():
-        root.add_edge(node_name, END)
-
-    return root.compile(checkpointer=checkpointer)
+    try:
+        return await loop.run_in_executor(
+            executor,
+            agent_factory,
+            checkpointer,
+        )
+    finally:
+        executor.shutdown(wait=True)
 
 
 # 当前文件位于 app/agent/main_agent.py，parents[1] 即 app 目录
@@ -113,11 +149,11 @@ project_root_path = Path(__file__).parents[1].resolve()
 
 
 async def _read_final_answer(
-    config: dict,
-    compiled_session_graph: CompiledStateGraph,
+    config: dict[str, Any],
+    compiled_agent: CompiledStateGraph,
 ) -> str:
-    """Read the completed main-agent text from the saved thread state."""
-    snapshot = await compiled_session_graph.aget_state(config)
+    """Read the completed main-agent text from the saved Agent state."""
+    snapshot = await compiled_agent.aget_state(config)
     values = snapshot.values if snapshot else {}
     messages = values.get("messages", []) if isinstance(values, dict) else []
     return extract_final_answer(messages)
@@ -127,65 +163,65 @@ async def run_deep_agent(
     task_query: str,
     session_id: str,
     agent_id: str,
-    compiled_session_graph: CompiledStateGraph,
+    agent_factory: AgentFactory,
+    checkpointer: BaseCheckpointSaver,
+    session_history: SessionHistoryRepository,
 ) -> None:
     """
-    异步流式执行会话根图
+    在后台创建并执行一次单 Agent 图任务。
 
-    API 层会为每次任务传入用户问题、会话 ID、选择的主 Agent 和编译后的会话根图。
-    本函数负责准备会话目录、复制上传文件、写入 ContextVar，并在流式执行过程中
-    把关键事件上报给前端。
-    :param task_query: 前端提交的原始任务问题
-    :param session_id: 当前任务 ID，同时用于 thread_id、输出目录和 WebSocket 推送
-    :param agent_id: 前端选择的顶层 Agent 标识
-    :param compiled_session_graph: 已绑定共享 checkpointer 的会话根图
+    HTTP 层只负责提交任务。本函数负责准备工作目录、在线程池中编译当前 Agent 的
+    顶层图、加载尚未消费的公共会话历史、运行图、提交成功后的一轮公共历史，并把
+    所有事件通过 monitor 推送给当前 session。
     """
+    run_id = uuid.uuid4()
+    user_message_id = uuid.uuid4()
+    assistant_message_id = uuid.uuid4()
+    publisher = RunEventPublisher(manager, session_id)
+    session_dir_token = None
+
     print(f"[MainAgent] 开始执行会话，session_id={session_id}, agent_id={agent_id}")
 
-    # 每个会话独立使用 output/session_{session_id}，避免不同用户的产物互相覆盖
-    session_dir = project_root_path / "output" / f"session_{session_id}"
-    session_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        session_id = validate_session_id(session_id)
 
-    # 前端和工具使用绝对路径；提示词里只给模型相对路径，降低模型误用系统绝对路径的概率
-    session_dir_str = str(session_dir).replace("\\", "/")
-    relative_session_dir_str = str(session_dir.relative_to(project_root_path)).replace(
-        "\\", "/"
-    )
+        # 每个会话独立使用 output/session_{session_id}，避免不同用户的产物互相覆盖
+        session_dir = project_root_path / "output" / f"session_{session_id}"
+        session_dir.mkdir(parents=True, exist_ok=True)
 
-    # 上传文件先落在 updated/session_{session_id}，执行前复制到本次 output 工作目录
-    # 这样读文件工具和生成文件工具都只需要围绕同一个 session_dir 工作
-    updated_dir_path = project_root_path / "updated" / f"session_{session_id}"
-    updated_info_prompt = ""
-    if updated_dir_path.exists():
-        files = [f.name for f in updated_dir_path.iterdir() if f.is_file()]
-        if files:
-            for filename in files:
-                # copy2 会保留上传文件的修改时间、权限等元数据，便于后续排查文件来源
-                shutil.copy2(updated_dir_path / filename, session_dir / filename)
+        # 前端和工具使用绝对路径；提示词里只给模型相对路径，降低模型误用系统绝对路径的概率
+        session_dir_str = str(session_dir).replace("\\", "/")
+        relative_session_dir_str = str(
+            session_dir.relative_to(project_root_path)
+        ).replace("\\", "/")
 
-            # 把上传文件列表注入用户消息，提醒模型先调用 read_file_content 获取附件内容
-            updated_info_prompt = (
-                "\n    [已上传文件] 已加载到工作目录:\n"
-                + "\n".join([f"    - {f}" for f in files])
-                + "\n    请优先使用工具（read_file_content）读取并参考这些文件。"
-            )
+        # 上传文件先落在 updated/session_{session_id}，执行前复制到本次 output 工作目录
+        updated_dir_path = project_root_path / "updated" / f"session_{session_id}"
+        updated_info_prompt = ""
+        if updated_dir_path.exists():
+            files = [file.name for file in updated_dir_path.iterdir() if file.is_file()]
+            if files:
+                for filename in files:
+                    shutil.copy2(
+                        updated_dir_path / filename,
+                        session_dir / filename,
+                    )
 
-    # ContextVar 让深层工具无需显式传参，也能拿到当前会话目录。
-    session_dir_token = set_session_context(session_dir_str)
+                updated_info_prompt = (
+                    "\n    [已上传文件] 已加载到工作目录:\n"
+                    + "\n".join([f"    - {filename}" for filename in files])
+                    + "\n    请优先使用工具（read_file_content）读取并参考这些文件。"
+                )
 
-    normalizer = GraphEventNormalizer()
-    publisher = RunEventPublisher(manager, session_id)
-    publisher.publish(
-        "session_created",
-        f"工作目录已创建: {session_dir_str}",
-        {"path": session_dir_str},
-    )
+        session_dir_token = set_session_context(session_dir_str)
+        publisher.publish(
+            "session_created",
+            f"工作目录已创建: {session_dir_str}",
+            {"path": session_dir_str},
+        )
 
-    # checkpointer 依赖 thread_id 区分会话记忆；同一 session_id 会复用同一条执行上下文
-    config = {"configurable": {"thread_id": session_id}}
-
-    # 工作环境指令是运行时动态补充的，约束模型只在当前会话目录读写文件
-    path_instruction = f"""
+        # 工作环境指令是运行时动态补充的，约束模型只在当前会话目录读写文件
+        path_instruction = f"""
     【工作环境指令】
     工作目录: {relative_session_dir_str}
     {updated_info_prompt}
@@ -197,14 +233,44 @@ async def run_deep_agent(
     4. 若存在上传文件，请先分析内容
     """
 
-    try:
-        # astream_events 同时暴露主智能体和嵌套子智能体的模型、工具生命周期。
-        async for raw_event in compiled_session_graph.astream_events(
-            {
+        checkpoint_thread_id = build_checkpoint_thread_id(
+            session_id,
+            agent_id,
+        )
+        config: dict[str, Any] = {
+            "configurable": {
+                "thread_id": checkpoint_thread_id,
+            },
+            "metadata": {
+                "session_id": session_id,
                 "agent_id": agent_id,
-                "messages": [
-                    {"role": "user", "content": task_query + path_instruction}
-                ],
+                "run_id": str(run_id),
+            },
+        }
+
+        compiled_agent = await _build_agent_graph(
+            agent_factory,
+            checkpointer,
+        )
+        pending_history = await session_history.list_pending_messages(
+            session_id,
+            agent_id,
+        )
+        consumed_through_sequence = (
+            pending_history[-1].sequence if pending_history else 0
+        )
+        history_messages = [
+            _history_message_to_langchain(message) for message in pending_history
+        ]
+        current_user_message = HumanMessage(
+            content=task_query + path_instruction,
+            id=str(user_message_id),
+        )
+
+        normalizer = GraphEventNormalizer()
+        async for raw_event in compiled_agent.astream_events(
+            {
+                "messages": [*history_messages, current_user_message],
             },
             config=config,
             version="v2",
@@ -217,22 +283,41 @@ async def run_deep_agent(
                     normalized_event.data,
                 )
 
-        final_answer = await _read_final_answer(config, compiled_session_graph)
+        final_answer = await _read_final_answer(config, compiled_agent)
         if not final_answer:
             final_answer = "任务执行完成，但模型未返回文本结果。"
+
+        await session_history.record_turn(
+            session_id=session_id,
+            agent_id=agent_id,
+            run_id=run_id,
+            user_message_id=user_message_id,
+            user_content=task_query,
+            assistant_message_id=assistant_message_id,
+            assistant_content=final_answer,
+            consumed_through_sequence=consumed_through_sequence,
+        )
 
         print(f"主智能体执行结果，最终结果：{final_answer[:100]}")
         publisher.publish(
             "task_result",
             "任务执行完成",
-            {"result": final_answer},
+            {
+                "result": final_answer,
+                "agent_id": agent_id,
+                "run_id": str(run_id),
+            },
         )
 
     except asyncio.CancelledError:
         publisher.publish("task_cancelled", "任务已取消")
         raise
-    except Exception as e:  # noqa: BLE001 - background task must report all failures
-        publisher.publish("error", f"执行主智能体发生异常：{e!s}")
+    except Exception as exc:  # noqa: BLE001 - background task must report all failures
+        print(f"[MainAgent] 执行失败: {exc!r}")
+        publisher.publish(
+            "error",
+            f"执行主智能体发生异常：{type(exc).__name__}",
+        )
     finally:
-        # 任务结束后恢复 ContextVar，避免后续请求复用到本次会话目录。
-        reset_session_context(session_dir_token)
+        if session_dir_token is not None:
+            reset_session_context(session_dir_token)

@@ -13,7 +13,9 @@ import { useEffect, useRef, useState } from "react";
 import { ChatComposer } from "./components/ChatComposer";
 import { ConversationThread } from "./components/ConversationThread";
 import type { ChatTurn } from "./components/ConversationThread";
+import { listSessionHistory } from "./lib/api";
 import { API_BASE_URL, WS_BASE_URL } from "./lib/config";
+import { historyMessagesToTurns, mergeHistoricalTurns } from "./lib/sessionHistory";
 import { useDeepAgentSession } from "./hooks/useDeepAgentSession";
 import type { ConnectionState, UploadedItem } from "./types";
 
@@ -48,6 +50,30 @@ export default function App() {
   const stickToBottomRef = useRef(true);
   const session = useDeepAgentSession();
   const latestEvent = session.events.at(-1);
+
+  useEffect(() => {
+    let disposed = false;
+    setTurns([]);
+
+    listSessionHistory(session.threadId)
+      .then((response) => {
+        if (disposed) {
+          return;
+        }
+        const historicalTurns = historyMessagesToTurns(response.messages);
+        setTurns((previous) => mergeHistoricalTurns(historicalTurns, previous));
+      })
+      .catch((error) => {
+        if (disposed) {
+          return;
+        }
+        message.error(error instanceof Error ? error.message : "会话历史加载失败");
+      });
+
+    return () => {
+      disposed = true;
+    };
+  }, [session.threadId]);
 
   useEffect(() => {
     setTurns((previous) => {

@@ -1,13 +1,39 @@
 # PostgreSQL Checkpointer 设计（评审稿）
 
+| 字段 | 值 |
+|---|---|
+| task_id | `20261214-postgres-checkpointer` |
+| 设计状态 | partially-superseded |
+| 对应任务 | [task.md](./task.md) |
+| 验收记录 | [acceptance.md](./acceptance.md) |
+| 当前架构 | [persistence.md](../../../architecture/persistence.md)、[agent-runtime.md](../../../architecture/agent-runtime.md) |
+
+> **历史设计说明**
+>
+> 本文中第 12、15、16、17、18、19、22、23 节关于
+> `create_session_graph()`、会话根图、Agent 子图路由和 `agent_id` 图内路由的
+> 内容，已被
+> [单 Agent Graph 设计](../../20261220/agent-graph-factory/design.md)
+> 替代并完成实施。
+>
+> 当前实现为：每个任务按 `agent_id` 在后台只编译一张顶层 Agent 图，直接使用
+> `agent:<agent_id>:<session_id>` checkpoint key；公共会话历史由业务表持久化，
+> Agent 私有状态由 checkpointer 隔离，不再创建包含全部 Agent 的会话根图。
+> PostgreSQL checkpointer 的连接池、schema、生命周期和依赖章节仍然有效。
+
 ## 1. 文档状态
 
-- 状态：待评审
+- 状态：checkpointer 基础方案已通过验收；会话根图相关章节已由后续需求替代
 - 目标：将 DeepAgent 的 `InMemorySaver` 替换为 PostgreSQL checkpointer
 - 核心方案：共享 checkpointer，按前端 `agent_id` 创建本次任务的 Agent
 - 不在本次范围：checkpoint 归档、业务表 DAO、Redis 缓存策略
 
 ## 2. 核心结论
+
+> **已被替代：** 下方涉及 `create_session_graph()` 和 `agent_id` 图内路由的推荐
+> 结构不再采用。当前任务在 HTTP 层快速提交，后台只编译选中的单 Agent 图。完整
+> 流程见
+> [单 Agent Graph 设计](../../20261220/agent-graph-factory/design.md)。
 
 不要求在整个 FastAPI 生命周期中创建唯一的 `CompiledStateGraph`。
 
@@ -370,6 +396,11 @@ class PostgresCheckpointerManager:
 
 ## 12. Agent 子图工厂注册表
 
+> **已被替代：** 工厂不再返回用于会话根图的 Agent 子图。当前实现中，工厂直接返回
+> 本次任务要执行的顶层 Agent 图，不遍历或编译其他 Agent。详见
+> [单 Agent Graph 设计](../../20261220/agent-graph-factory/design.md)
+> 第 5 至 8 节。
+
 前端允许选择 Agent，因此建议使用服务端白名单注册表：
 
 ```python
@@ -477,6 +508,10 @@ async def get_checkpointer():
 
 ## 15. 前端请求与 Agent 选择
 
+> **已被替代：** 当前 `run_task()` 不调用 `create_session_graph()`，只校验
+> `agent_id` 和 `thread_id` 后提交后台任务。`thread_id` 必须满足安全字符白名单。
+> 详见新设计第 6 节。
+
 请求模型建议增加：
 
 ```python
@@ -516,6 +551,10 @@ async def run_task(
 `agent_id` 通过输入状态完成路由。
 
 ## 16. run_deep_agent 调整
+
+> **已被替代：** 当前 `run_deep_agent()` 接收 Agent 工厂、共享 checkpointer 和
+> 公共历史 Repository，在后台线程中创建当前 Agent 的单张顶层图。输入不再包含
+> `agent_id` 路由字段。详见新设计第 6 节。
 
 ```python
 async def run_deep_agent(
@@ -564,6 +603,10 @@ config = {
 
 ## 17. thread_id 与 Agent 状态隔离
 
+> **已被替代：** 当前不再使用“会话根图 + 全部 Agent 子图”。每个顶层 Agent 使用
+> `agent:<agent_id>:<session_id>` 作为独立 checkpoint key，公共消息通过业务表
+> 和 Agent 游标共享。详见新设计第 8、9 节。
+
 本项目采用方案 2：
 
 ```text
@@ -595,7 +638,7 @@ checkpoint_ns = ""
 
 所以不能依赖“不同 Agent 工厂会自动生成不同的顶层 checkpoint_ns”。
 
-### 17.2 使用会话根图 + Agent 子图
+### 17.2 使用会话根图 + Agent 子图（已废弃）
 
 方案 2 的落地方式是一个会话根图，根据前端选择路由到对应 Agent 子图：
 
@@ -668,7 +711,7 @@ class SessionState(TypedDict):
 如果某个 Agent 需要不同的根状态结构，应在子图入口和出口增加转换节点，不能直接
 让不兼容的 state 混用。
 
-### 17.4 切换 Agent 的行为
+### 17.4 切换 Agent 的行为（已废弃）
 
 当 `thread_id` 不变、`agent_id` 改变时：
 
@@ -681,7 +724,11 @@ class SessionState(TypedDict):
 如果产品要求 Agent 之间共享对话内容，应把共享消息放在根状态中；如果只需要隔离执行
 过程，则让各 Agent 子图自行维护状态。
 
-### 17.5 使用独立顶层图时的替代方式
+### 17.5 使用独立顶层图时的替代方式（已采用并扩展）
+
+> 当前实现采用该思路并增加了公共会话历史与增量游标；实际 key 格式和完整流程以
+> [单 Agent Graph 设计](../../20261220/agent-graph-factory/design.md)
+> 第 8、9 节为准。
 
 如果不使用“根图 + 子图”，而是坚持为每个 Agent 单独编译顶层图，那么当前版本需要
 使用不同的 LangGraph thread key，例如：
@@ -694,6 +741,10 @@ checkpoint_thread_id = f"{session_id}:{agent_id}"
 `thread_id`，从而达到状态隔离。该方式不如根图方案直观，因此只作为备选。
 
 ## 18. Agent 图缓存策略
+
+> **已被替代：** 第一版不缓存图实例；每个后台任务只创建选中 Agent 的单张图。
+> 如后续实测单图构造仍耗时，再按 `agent_id + 图配置版本` 缓存，不按
+> `session_id` 缓存。详见新设计第 12 节。
 
 第一版建议每个任务创建会话根图：
 
@@ -728,6 +779,10 @@ Agent 注册表 + 影响图结构的配置版本
 Agent 区分由根图路由和子图 namespace 负责。
 
 ## 19. 执行流程
+
+> **已被替代：** 当前执行流程为：HTTP 校验并提交后台任务 → 后台线程池按
+> `agent_id` 创建单张 Agent 图 → 加载其他 Agent 尚未消费的公共历史 → 执行 →
+> 事务写入公共历史并推进游标 → monitor 推送结果。详见新设计第 6、9 节。
 
 ```text
 POST /api/task
@@ -790,6 +845,10 @@ Agent 图按任务创建不会直接增加数据库连接数。数据库连接�
 
 ## 22. 测试方案
 
+> **说明：** 本节中关于会话根图路由和子图 namespace 的用例已不再适用；当前测试
+> 覆盖单 Agent 后台构造、组合 checkpoint key、公共历史游标、并发一致性和历史
+> 查询接口。详见新设计第 15 节。
+
 ### 22.1 单元测试
 
 - Agent 注册表拒绝未知 `agent_id`
@@ -817,6 +876,11 @@ RUN_INTEGRATION_TESTS=1 .venv/bin/pytest -q
 
 ## 23. 实施顺序
 
+> **已替代：** 第 8 至 10 步中的 `create_session_graph()` 方案未采用。实际实施顺序
+> 以
+> [单 Agent Graph 设计](../../20261220/agent-graph-factory/design.md)
+> 第 16 节为准。
+
 1. 增加 `langgraph-checkpoint-postgres` 和 `psycopg[binary,pool]`。
 2. 扩展 `PostgresSettings`，生成 psycopg 连接串。
 3. 实现 `PostgresCheckpointerManager`。
@@ -831,6 +895,9 @@ RUN_INTEGRATION_TESTS=1 .venv/bin/pytest -q
 12. 补充 checkpoint 持久化、Agent 切换和子图 namespace 测试。
 
 ## 24. 待评审决策
+
+> **说明：** 与图组织方式相关的决策已由新设计确定；本节仅保留 checkpointer
+> 基础决策的历史记录。
 
 1. 是否接受额外引入 psycopg 和独立的 psycopg_pool checkpoint 连接池。
 2. checkpoint schema 名称是否固定为 `checkpoint`。

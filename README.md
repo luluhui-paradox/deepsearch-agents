@@ -185,7 +185,10 @@ deepsearch-agents/
 ├── docker/
 │   ├── docker-compose.yaml         # 本地 PostgreSQL/pgvector + Redis 环境
 │   └── postgres/01-init.sql        # 初始化 pgvector 扩展和业务/向量 schema
-├── docs/knowledge_base/            # RAGFlow 知识库示例 PDF
+├── docs/
+│   ├── architecture/               # 当前系统架构文档
+│   ├── lifecycle/                  # 按需求保存实施、设计和验收记录
+│   └── knowledge_base/             # RAGFlow 知识库示例 PDF
 ├── examples/                       # DeepAgents 章节示例脚本
 ├── frontend/                       # React + Vite 前端项目
 ├── tests/                          # 测试目录

@@ -12,7 +12,7 @@ from pydantic import ValidationError
 from sqlalchemy import text
 
 import app.infrastructure.postgres.checkpointer as checkpointer_module
-from app.agent.main_agent import create_session_graph
+from app.agent.main_agent import build_checkpoint_thread_id
 from app.infrastructure.postgres.checkpointer import PostgresCheckpointerManager
 from app.infrastructure.postgres.errors import PostgresCheckpointerError
 from app.infrastructure.postgres.manager import PostgresManager
@@ -282,8 +282,17 @@ def test_live_checkpointer_persists_state_in_checkpoint_schema() -> None:
         pytest.skip("Set RUN_INTEGRATION_TESTS=1 to run service integration tests")
 
     settings = PostgresSettings()
-    thread_id = f"integration-{uuid4()}"
-    config = {"configurable": {"thread_id": thread_id}}
+    session_id = f"integration-{uuid4()}"
+    research_config = {
+        "configurable": {
+            "thread_id": build_checkpoint_thread_id(session_id, "research"),
+        }
+    }
+    database_config = {
+        "configurable": {
+            "thread_id": build_checkpoint_thread_id(session_id, "database"),
+        }
+    }
 
     class IntegrationAgentState(TypedDict):
         messages: Annotated[list[AnyMessage], add_messages]
@@ -359,23 +368,16 @@ def test_live_checkpointer_persists_state_in_checkpoint_schema() -> None:
                 ).scalar_one()
                 assert misplaced == 0
 
-            graph = create_session_graph(
-                registry,
-                checkpointer_manager.get_checkpointer(),
+            checkpointer = checkpointer_manager.get_checkpointer()
+            research_graph = registry["research"](checkpointer)
+            database_graph = registry["database"](checkpointer)
+            await research_graph.ainvoke(
+                {"messages": [HumanMessage(content="persisted")]},
+                research_config,
             )
-            await graph.ainvoke(
-                {
-                    "agent_id": "research",
-                    "messages": [HumanMessage(content="persisted")],
-                },
-                config,
-            )
-            await graph.ainvoke(
-                {
-                    "agent_id": "database",
-                    "messages": [HumanMessage(content="switched")],
-                },
-                config,
+            await database_graph.ainvoke(
+                {"messages": [HumanMessage(content="switched")]},
+                database_config,
             )
         finally:
             await checkpointer_manager.close()
@@ -386,27 +388,27 @@ def test_live_checkpointer_persists_state_in_checkpoint_schema() -> None:
         await reopened_postgres.connect()
         await reopened_checkpointer.connect()
         try:
-            reopened_graph = create_session_graph(
-                registry,
-                reopened_checkpointer.get_checkpointer(),
-            )
-            snapshot = await reopened_graph.aget_state(config)
-            assert [message.content for message in snapshot.values["messages"]] == [
-                "persisted",
-                "research:persisted",
-                "switched",
-                "database:switched",
-            ]
+            reopened_checkpointer_instance = reopened_checkpointer.get_checkpointer()
+            reopened_research = registry["research"](reopened_checkpointer_instance)
+            reopened_database = registry["database"](reopened_checkpointer_instance)
+
+            research_snapshot = await reopened_research.aget_state(research_config)
+            database_snapshot = await reopened_database.aget_state(database_config)
+            assert [
+                message.content for message in research_snapshot.values["messages"]
+            ] == ["persisted", "research:persisted"]
+            assert [
+                message.content for message in database_snapshot.values["messages"]
+            ] == ["switched", "database:switched"]
 
             namespaces: set[str] = set()
-            async for checkpoint in reopened_checkpointer.get_checkpointer().alist(
-                config
+            async for checkpoint in reopened_checkpointer_instance.alist(
+                research_config
             ):
                 namespaces.add(
                     checkpoint.config["configurable"].get("checkpoint_ns", "")
                 )
-            assert any(name.startswith("agent_research") for name in namespaces)
-            assert any(name.startswith("agent_database") for name in namespaces)
+            assert namespaces == {""}
         finally:
             await reopened_checkpointer.close()
             await reopened_postgres.close()
