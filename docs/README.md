@@ -10,6 +10,7 @@ docs/
 │       ├── task.md
 │       ├── design.md
 │       └── acceptance.md
+├── reviews/                       # 尚未立项的审查与需求候选
 ├── images/                        # README 使用的静态图片
 └── knowledge_base/                # RAGFlow 示例资料
 ```
@@ -29,6 +30,10 @@ docs/
 - [设计模板](./lifecycle/_template/design.md)
 - [验收模板](./lifecycle/_template/acceptance.md)
 
+## 审查与需求候选
+
+- [2026-12-21 智能体前后端交互接口审查](./reviews/20261221-agent-interaction-api-review.md)
+
 ## 文档维护规则
 
 1. `architecture/` 只描述当前已经验收并实际生效的系统行为。
@@ -44,4 +49,5 @@ docs/
 task.md -> design.md -> 代码实现与测试 -> acceptance.md -> architecture/
 ```
 
-`docs/images/` 和 `docs/knowledge_base/` 是资料目录，不属于任务生命周期记录。
+`docs/reviews/` 保存尚未形成正式需求前的审查结论；`docs/images/` 和
+`docs/knowledge_base/` 是资料目录，不属于任务生命周期记录。
